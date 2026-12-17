@@ -467,6 +467,7 @@ pub(crate) fn record(list: &HostList, state: &mut crate::draw::State, output: *m
 
 /// For the settings menu: which sharpener runs, or why none.
 pub fn status() -> String {
+    if crate::allan_clarity::active() { return "Allan Clarity Engine (experimental)".to_owned(); }
     if strength() <= 0.0 {
         return larp_core::i18n::text("status.sharpen_off").to_owned();
     }

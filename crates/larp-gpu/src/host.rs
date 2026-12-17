@@ -16058,6 +16058,17 @@ impl HostList {
         let (buffer, offset, _, to) = self.scratch_view(len as u64)?;
         let src_resolved =
             crate::pieces::readable(src as u64, len as u64, crate::pieces::Reader::Fill) as *const u8;
+        // Allan's first Virtual-ReBAR port: a CPU-visible scratch table remains
+        // the staging allocation; when it lives in system RAM, mirror it into
+        // LMB's existing per-list device-local constant arena. GPU_UPLOAD/CVV
+        // allocations, UMA, Wine and allocation failures retain the native path.
+        let mirrored = self.allan_vbar_table(&buffer, offset, len);
+        if mirrored.is_some() && len % 256 != 0 {
+            // SAFETY: scratch_view reserved this aligned span; the deferred
+            // fill below writes only len bytes.
+            unsafe { std::ptr::write_bytes(to.add(len), 0, 256 - len % 256) };
+        }
+        let (buffer, offset) = mirrored.unwrap_or((buffer, offset));
         {
             let mut deferred = self.deferred();
             Self::record_deferred_fill(&mut deferred, to, src_resolved, len, StepFrom::FillTable);
@@ -16066,6 +16077,60 @@ impl HostList {
             }
         }
         Some((buffer, offset, false))
+    }
+
+    /// Opt-in, bounded software ReBAR for table constants only. The staging
+    /// bytes continue to be populated at LMB's original close/submission point.
+    /// Copy and scoped barriers are on the *same* command list as the reader;
+    /// the existing device-local constants arena owns the mirror until reset.
+    fn allan_vbar_table(
+        &self,
+        source: &ID3D12Resource,
+        offset: u64,
+        len: usize,
+    ) -> Option<(windows::core::InterfaceRef<'_, ID3D12Resource>, u64)> {
+        static ENABLED: OnceLock<bool> = OnceLock::new();
+        if !*ENABLED.get_or_init(|| std::env::var("ALLAN_LMB_VIRTUAL_REBAR").is_ok_and(|v| v == "1"))
+            || on_wine() || len < 256 || len > (64 << 10)
+        {
+            return None;
+        }
+        let host = host()?;
+        if host.is_uma() { return None; }
+        let mut heap = D3D12_HEAP_PROPERTIES::default();
+        // SAFETY: live list scratch resource; only regular UPLOAD is mirrored.
+        if unsafe { source.GetHeapProperties(Some(&mut heap), None) }.is_err()
+            || heap.Type != D3D12_HEAP_TYPE_UPLOAD
+        { return None; }
+        const CAP: u64 = 1 << 20;
+        let room = (len as u64).next_multiple_of(256);
+        crate::barriers::flush(self);
+        let mut arena = self.card_constants.lock().unwrap_or_else(|e| e.into_inner());
+        if arena.is_none() {
+            let buffer = host.uav_buffer(Pool::Bind, CAP)?;
+            name(&buffer, || "Allan Virtual-ReBAR constants".into());
+            *arena = Some((buffer, 0, false));
+        }
+        let (mirror, used, readable) = arena.as_mut()?;
+        if *used + room > CAP { return None; }
+        let at = *used;
+        *used += room;
+        self.mark_work();
+        // UPLOAD is permanently GENERIC_READ; it needs no GPU writer barrier.
+        // The existing LMB helper orders the destination's previous reads and
+        // makes the copied values visible for subsequent CBV/SRV reads.
+        crate::barriers::card_copy_before(self, None, mirror, *readable);
+        // SAFETY: staging and destination are distinct live resources; both
+        // contain at least the reserved 256-byte-aligned copy span.
+        unsafe { self.list.CopyBufferRegion(&*mirror, at, source, offset, room); }
+        crate::barriers::card_copy_after(self, None, mirror);
+        *readable = true;
+        static SAID: OnceLock<()> = OnceLock::new();
+        SAID.get_or_init(|| tracing::info!("Allan Virtual-ReBAR: system-memory constant table mirrored into device-local VRAM"));
+        // SAFETY: mirror is retained by self.card_constants throughout this
+        // recording and every submission; the borrow is bounded by self.
+        let lent = unsafe { windows::core::InterfaceRef::from_raw(std::ptr::NonNull::new_unchecked(mirror.as_raw())) };
+        Some((lent, at))
     }
 
     /// `len` bytes of the host copy `shadow` from title

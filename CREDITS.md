@@ -1,6 +1,6 @@
 # Allan LMB credits
 
-**All credit for the compatibility layer, translation runtime, graphics, shader compiler, RT/GI, CPU variants, native profiles, stability fixes, and Windows launch scripts belongs to [Larp More Better](https://github.com/larp-more-better/larp-more-better) and its upstream contributors.** Allan LMB only adds a desktop launcher, visual identity and a separate manual update channel. This experimental distribution uses the official unmodified v0.6.3 engine binaries.
+**All credit for the compatibility layer, translation runtime, graphics, shader compiler, RT/GI, CPU variants, native profiles, stability fixes, and Windows launch scripts belongs to [Larp More Better](https://github.com/larp-more-better/larp-more-better) and its upstream contributors.** Allan LMB adds the desktop launcher, visual identity, a separate manual update channel, AllanSave, and two opt-in engine experiments from the prior Allan project: a limited Virtual-ReBAR constant-table port and the depth-protected Allan Clarity filter. LMB's native presentation, barriers, runtime setup and safety guards remain authoritative.
 
 Special thanks to the LMB maintainer and contributor community, CuddlyBlanket and larp-frontier, and zecadinha, skodar and moistman7 for the work acknowledged in the upstream credits. Allan is not affiliated with or endorsed by them.
 

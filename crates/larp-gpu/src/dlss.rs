@@ -2187,7 +2187,13 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                 },
             );
             if let Some(out_raw) = output(list, out) {
-                crate::sharpen::record(list, state, out_raw, ctx.flags & FFX_HDR != 0);
+                let clarity = crate::allan_clarity::enabled()
+                    && input_resource(list, depth).is_some_and(|d|
+                        // SAFETY: output() returned this live tracked resource.
+                        unsafe { ID3D12Resource::from_raw_borrowed(&out_raw) }.is_some_and(|o|
+                            crate::allan_clarity::record(list, state, o, d, ctx.flags & FFX_DEPTH_INVERTED != 0,
+                                ctx.flags & FFX_HDR != 0, render, upscale)));
+                if !clarity { crate::sharpen::record(list, state, out_raw, ctx.flags & FFX_HDR != 0); }
             }
         });
         if !ran {
@@ -2449,7 +2455,12 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             RECONSTRUCTED.fetch_add(u64::from(rr), Relaxed);
             RESETS.fetch_add(u64::from(reset), Relaxed);
             code = FFX_OK;
-            crate::sharpen::record(list, state, out, ctx.flags & FFX_HDR != 0);
+            let clarity = crate::allan_clarity::enabled()
+                // SAFETY: both raw pointers were resolved as live host resources above.
+                && unsafe { ID3D12Resource::from_raw_borrowed(&out) }.zip(unsafe { ID3D12Resource::from_raw_borrowed(&depth) })
+                    .is_some_and(|(o,d)| crate::allan_clarity::record(list, state, o, d, depth_inverted,
+                        ctx.flags & FFX_HDR != 0, render, upscale));
+            if !clarity { crate::sharpen::record(list, state, out, ctx.flags & FFX_HDR != 0); }
             // The frame's depth, motion vectors and camera, for the frame
             // generated at its present.
             crate::dlssfg::dispatched(
