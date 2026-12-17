@@ -12,3 +12,8 @@ An eligible future release must have:
 Run `pack-engine.ps1 -PackageRoot <folder> -OutDir <new-empty-folder>` to prepare the two assets after testing the engine pair. Engine updates check the archive and refuse unexpected members; ordinary installation failures roll back both executables and their feature manifest. Stable engines supporting both experimental switches must declare `<!-- allan-lmb-experimental-features: true -->` in their release body: the updater generates a matching manifest from the verified executables. Otherwise both switches must be disabled before installing. Launcher self-updates, runtime updates and script migrations are not automated.
 
 The v0.1.0 experimental portable release has no update marker and cannot trigger a launcher update.
+
+The v0.1.2 experimental portable release likewise is not an update payload. Its
+feature manifest independently declares `mandy_streaming` and
+`compact_texture_heaps` (both require a verified engine pair). Disable both
+before installing any stable engine update.
