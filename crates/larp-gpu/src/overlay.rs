@@ -284,9 +284,9 @@ impl Look {
         Look { scale: scale as f32, margin: MARGIN, row: ROW_H, border: true }
     }
 
-    /// The corner panel's: closer set, with no line around it.
+    /// The corner panel: Allan spacing and border.
     fn corner(scale: f32) -> Look {
-        Look { scale, margin: 12, row: 22, border: false }
+        Look { scale, margin: 18, row: 24, border: true }
     }
 
     /// A length before scaling, in the picture's pixels.
@@ -295,22 +295,22 @@ impl Look {
     }
 }
 
-const BACKGROUND: [u8; 3] = [16, 18, 24];
-const BORDER: [u8; 3] = [58, 74, 102];
-const TITLE_BAND: [u8; 3] = [26, 32, 46];
-const SELECTED_BAND: [u8; 3] = [36, 54, 86];
-const RULE: [u8; 3] = [46, 54, 70];
-const MARK: [u8; 3] = [238, 241, 246];
+const BACKGROUND: [u8; 3] = [19, 14, 30];
+const BORDER: [u8; 3] = [90, 76, 115];
+const TITLE_BAND: [u8; 3] = [36, 27, 54];
+const SELECTED_BAND: [u8; 3] = [47, 60, 88];
+const RULE: [u8; 3] = [49, 38, 71];
+const MARK: [u8; 3] = [245, 239, 251];
 
 fn tone(tone: Tone) -> [u8; 3] {
     match tone {
-        Tone::Heading => [238, 241, 246],
-        Tone::Text => [214, 220, 230],
-        Tone::Dim => [128, 138, 152],
-        Tone::Value => [146, 210, 255],
-        Tone::Fixed => [228, 182, 100],
-        Tone::Now => [132, 204, 148],
-        Tone::Later => [212, 170, 112],
+        Tone::Heading => [245, 239, 251],
+        Tone::Text => [198, 186, 217],
+        Tone::Dim => [150, 137, 173],
+        Tone::Value => [95, 208, 245],
+        Tone::Fixed => [194, 164, 110],
+        Tone::Now => [126, 166, 141],
+        Tone::Later => [194, 164, 110],
         Tone::Rgb(colour) => colour,
     }
 }
