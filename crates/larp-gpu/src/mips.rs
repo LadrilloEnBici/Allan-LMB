@@ -2651,6 +2651,19 @@ fn compaction_line() {
         *t = std::time::Instant::now();
     }
     let [moved, moved_bytes, dropped, refused] = compacted();
+    // A/B texture-heap telemetry: a pass over heaps only at this 30-second
+    // reporting interval, never on the per-frame allocation path.
+    if let (Some([count, pooled, all, spare]), Some([_, taken])) =
+        (crate::texheap::blocks(), crate::texheap::bytes())
+    {
+        tracing::info!(
+            block_mb = crate::texheap::block() >> 20,
+            count, pooled_mb = pooled >> 20, allocated_mb = all >> 20,
+            used_mb = taken >> 20, free_mb = all.saturating_sub(taken) >> 20,
+            spare,
+            "texture heap profile: allocation and free-space sample"
+        );
+    }
     if moved + dropped + refused == 0 {
         return;
     }

@@ -62,11 +62,13 @@ struct Preferences {
     profile: String, hud: String,
     #[serde(default)] virtual_rebar: bool,
     #[serde(default)] clarity: bool,
+    #[serde(default)] mandy_streaming: bool,
+    #[serde(default)] compact_texture_heaps: bool,
 }
-impl Default for Preferences { fn default() -> Self { Self { profile: AUTO_PROFILE.into(), hud: "default".into(), virtual_rebar: false, clarity: false } } }
+impl Default for Preferences { fn default() -> Self { Self { profile: AUTO_PROFILE.into(), hud: "default".into(), virtual_rebar: false, clarity: false, mandy_streaming: false, compact_texture_heaps: false } } }
 
 #[derive(Deserialize)]
-struct EngineFeatures { schema: String, engine_sha256: [String;2] }
+struct EngineFeatures { schema: String, engine_sha256: [String;2], #[serde(default)] mandy_streaming: bool, #[serde(default)] compact_texture_heaps: bool }
 fn engine_features(root: &Path) -> Option<EngineFeatures> {
     let m: EngineFeatures=serde_json::from_str(&fs::read_to_string(root.join("bin/allan-lmb-features.json")).ok()?).ok()?;
     (m.schema=="allan-lmb-engine-v1" && m.engine_sha256.iter().all(|s|s.len()==64&&s.bytes().all(|b|b.is_ascii_hexdigit()))).then_some(m)
@@ -85,7 +87,7 @@ fn verify_experimental_engine(root:&Path) -> Result<()> {
 #[derive(Serialize)]
 struct Snapshot {
     root: String, engine_version: String, launcher_version: String,
-    ready: bool, game_dir: String, game_valid: bool, title_id: Option<String>, preferences: Preferences, experiments_available: bool,
+    ready: bool, game_dir: String, game_valid: bool, title_id: Option<String>, preferences: Preferences, experiments_available: bool, mandy_available: bool, compact_heaps_available: bool,
     options: BTreeMap<String, String>, channel: update::Channel,
     running: bool, stage: String, last_exit: Option<i32>,
 }
@@ -141,7 +143,7 @@ fn snapshot(state: &Launcher) -> Result<Snapshot> {
     let stage = if running { fs::read_to_string(root.join("logs/allan-launch-progress.txt")).unwrap_or_default().split_whitespace().next().unwrap_or("starting").to_string() } else { String::new() };
     let game_dir = read_game(root);
     let engine_version = fs::read_to_string(root.join("bin/version.json")).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).and_then(|v| v["version"].as_str().map(str::to_owned)).unwrap_or_else(|| "unknown".into());
-    Ok(Snapshot { root: root.display().to_string(), engine_version, launcher_version: env!("CARGO_PKG_VERSION").into(), ready: root_ready(root), game_valid: regular_game(Path::new(&game_dir)), title_id: saves::title_id(root).ok(), game_dir, preferences: read_prefs(root), options: read_options(root), channel: update::load_channel(root)?, experiments_available: engine_features(root).is_some(), running, stage, last_exit: runner.last_exit })
+    Ok(Snapshot { root: root.display().to_string(), engine_version, launcher_version: env!("CARGO_PKG_VERSION").into(), ready: root_ready(root), game_valid: regular_game(Path::new(&game_dir)), title_id: saves::title_id(root).ok(), game_dir, preferences: read_prefs(root), options: read_options(root), channel: update::load_channel(root)?, experiments_available: engine_features(root).is_some(), mandy_available: engine_features(root).is_some_and(|f| f.mandy_streaming), compact_heaps_available: engine_features(root).is_some_and(|f| f.compact_texture_heaps), running, stage, last_exit: runner.last_exit })
 }
 
 #[tauri::command]
@@ -302,7 +304,9 @@ fn play(state: State<'_, Launcher>) -> Reply<()> { reply((|| {
     if !root_ready(root) { bail!("Place the launcher beside the LMB package's bin folder.") }
     if !regular_game(Path::new(&read_game(root))) { bail!("Choose the game folder first.") }
     let prefs = read_prefs(root);
-    if prefs.virtual_rebar || prefs.clarity { verify_experimental_engine(root)?; }
+    if prefs.virtual_rebar || prefs.clarity || prefs.mandy_streaming || prefs.compact_texture_heaps { verify_experimental_engine(root)?; }
+    anyhow::ensure!(!prefs.mandy_streaming || engine_features(root).is_some_and(|f| f.mandy_streaming), "Mandy streaming requires its experimental engine pair");
+    anyhow::ensure!(!prefs.compact_texture_heaps || engine_features(root).is_some_and(|f| f.compact_texture_heaps), "Compact texture heaps require their experimental engine pair");
     let args = launch_args(root, &prefs.profile)?;
     fs::create_dir_all(root.join("logs"))?;
     let progress = root.join("logs/allan-launch-progress.txt");
@@ -313,6 +317,8 @@ fn play(state: State<'_, Launcher>) -> Reply<()> { reply((|| {
     if prefs.hud != "default" { command.env("LARP_PERF_OVERLAY", match prefs.hud.as_str() { "full" => "medium", "simple" => "mini", _ => "0" }); }
     command.env("ALLAN_LMB_VIRTUAL_REBAR", if prefs.virtual_rebar { "1" } else { "0" });
     command.env("ALLAN_LMB_CLARITY", if prefs.clarity { "1" } else { "0" });
+    command.env("LARP_MANDY_STREAMING", if prefs.mandy_streaming { "1" } else { "0" });
+    command.env("LARP_COMPACT_TEXTURE_HEAPS", if prefs.compact_texture_heaps { "1" } else { "0" });
     // Keep launch.ps1 authoritative; do not mix the old Allan process.env flags.
     #[cfg(windows)] { use std::os::windows::process::CommandExt; command.creation_flags(0x08000000); }
     runner.child = Some(command.spawn().context("Starting the native LMB launch script")?);
@@ -387,7 +393,21 @@ mod tests {
         for &(key, value, choices) in OPTIONS { assert_eq!(options.get(key).map(String::as_str), Some(value), "{key}"); assert!(choices.contains(&value)); }
         for &(key, value, choices) in GAME_OPTIONS { assert_eq!(game.get(key).map(String::as_str), Some(value), "{key}"); assert!(choices.contains(&value)); }
         assert_eq!(options["updates"], "off");
-        let prefs = Preferences::default(); assert!(!prefs.virtual_rebar && !prefs.clarity && prefs.hud == "default" && prefs.profile == AUTO_PROFILE);
+        let prefs = Preferences::default(); assert!(!prefs.virtual_rebar && !prefs.clarity && !prefs.mandy_streaming && !prefs.compact_texture_heaps && prefs.hud == "default" && prefs.profile == AUTO_PROFILE);
+    }
+    #[test] fn older_manifests_and_preferences_do_not_enable_new_experiments() {
+        let old: Preferences = serde_json::from_str(r#"{"profile":"Auto","hud":"default","virtual_rebar":false,"clarity":false}"#).unwrap();
+        assert!(!old.mandy_streaming && !old.compact_texture_heaps);
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir(tmp.path().join("bin")).unwrap();
+        let path = tmp.path().join("bin/allan-lmb-features.json");
+        let hashes = ["a".repeat(64), "b".repeat(64)];
+        fs::write(&path, serde_json::json!({"schema":"allan-lmb-engine-v1","engine_sha256":hashes}).to_string()).unwrap();
+        let old = engine_features(tmp.path()).unwrap();
+        assert!(!old.mandy_streaming && !old.compact_texture_heaps);
+        fs::write(&path, serde_json::json!({"schema":"allan-lmb-engine-v1","engine_sha256":hashes,"mandy_streaming":true,"compact_texture_heaps":true}).to_string()).unwrap();
+        let new = engine_features(tmp.path()).unwrap();
+        assert!(new.mandy_streaming && new.compact_texture_heaps);
     }
     #[test] fn frame_generation_is_written_to_title_settings() {
         let tmp=tempfile::tempdir().unwrap(); let root=tmp.path(); let game=root.join("game");

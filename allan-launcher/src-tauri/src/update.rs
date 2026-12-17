@@ -204,6 +204,7 @@ pub(crate) fn install(root: &Path, tag: &str) -> Result<Channel> {
     super::ensure_engine_closed()?;
     let supports_experiments = r.body.as_deref().unwrap_or("").contains(FEATURES_MARKER);
     let prefs = super::read_prefs(root);
+    ensure!(!prefs.mandy_streaming && !prefs.compact_texture_heaps, "Turn off Mandy streaming and compact texture heaps before installing a stable engine.");
     ensure!(supports_experiments || (!prefs.virtual_rebar && !prefs.clarity), "Turn off both experimental switches before installing an engine that does not declare support for them.");
     c.installed = tag.trim_start_matches('v').to_string();
     replace_engines(root, payload, &c, supports_experiments)?;

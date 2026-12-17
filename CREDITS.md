@@ -4,6 +4,8 @@
 
 Special thanks to the LMB maintainer and contributor community, CuddlyBlanket and larp-frontier, and zecadinha, skodar and moistman7 for the work acknowledged in the upstream credits. Allan is not affiliated with or endorsed by them.
 
+Experimental decoded-ZLIB persistence and adaptive DirectStorage reader priority are inspired by [Mandy / Leonida v2.1.0](https://git.gtahub.st/github/clearfieldswimming.com--leonida--mandy), adapted to LMB's own cache and scheduler. The compact texture heap A/B profile extends LMB's native small-card sizing.
+
 The original LMB credits and build lineage follow in full.
 
 ---

@@ -49,11 +49,15 @@ mod off {
 
     /// When a request or status entry was submitted (nothing kept).
     #[derive(Clone, Copy)]
-    pub(crate) struct Stamp;
+    pub(crate) struct Stamp(Option<std::time::Instant>);
 
     impl Stamp {
         pub(crate) fn now() -> Stamp {
-            Stamp
+            Stamp(super::super::mandy_streaming().then(std::time::Instant::now))
+        }
+        #[cfg(windows)]
+        pub(crate) fn age_ms(self) -> u128 {
+            self.0.map_or(0, |now| now.elapsed().as_millis())
         }
     }
 
@@ -85,6 +89,8 @@ mod on {
         pub(crate) fn now() -> Stamp {
             Stamp(Instant::now())
         }
+        #[cfg(windows)]
+        pub(crate) fn age_ms(self) -> u128 { self.0.elapsed().as_millis() }
     }
 
     const PHASES: usize = 5;

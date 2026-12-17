@@ -735,7 +735,7 @@ fn scheduler() -> Option<&'static Scheduler> {
             .filter(|i| {
                 std::thread::Builder::new()
                     .name(format!("dstorage {i}"))
-                    .spawn(|| work(scheduler))
+                    .spawn({ let reader = *i; move || work(scheduler, reader, parallelism) })
                     .is_ok()
             })
             .count();
@@ -790,38 +790,92 @@ fn depth_now() -> (usize, usize) {
 
 #[cfg(windows)]
 #[inline(never)]
-fn set_worker_priority(foreground: bool) {
+fn set_worker_priority(priority: ReadBoost) {
     use windows_sys::Win32::System::Threading::{
         GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_NORMAL,
+        THREAD_PRIORITY_ABOVE_NORMAL,
     };
-    let priority = if foreground { THREAD_PRIORITY_NORMAL } else { THREAD_PRIORITY_BELOW_NORMAL };
+    let priority = match priority {
+        ReadBoost::Background => THREAD_PRIORITY_BELOW_NORMAL,
+        ReadBoost::Normal => THREAD_PRIORITY_NORMAL,
+        ReadBoost::Urgent => THREAD_PRIORITY_ABOVE_NORMAL,
+    };
     unsafe { SetThreadPriority(GetCurrentThread(), priority) };
+}
+
+/// Explicit opt-in; preserve LMB's scheduling and storage defaults.
+fn mandy_streaming() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("LARP_MANDY_STREAMING").as_deref() == Ok("1"))
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReadBoost { Background, Normal, Urgent }
+
+#[cfg(windows)]
+fn read_boost(class: usize, age_ms: u128, waiting: usize, reader: usize, cpus: usize, foreground: bool) -> ReadBoost {
+    let urgent = age_ms >= 30 || (class >= 2 && age_ms >= 10);
+    if urgent && reader < (if cpus >= 16 { 2 } else { 1 }) {
+        ReadBoost::Urgent
+    } else if urgent || foreground || waiting >= 8 || age_ms >= 4 {
+        ReadBoost::Normal
+    } else {
+        ReadBoost::Background
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn mandy_read_boost_is_bounded_and_respects_native_foreground() {
+    assert_eq!(read_boost(0, 0, 0, 0, 12, false), ReadBoost::Background);
+    assert_eq!(read_boost(0, 0, 0, 0, 12, true), ReadBoost::Normal);
+    assert_eq!(read_boost(0, 4, 0, 0, 12, false), ReadBoost::Normal);
+    assert_eq!(read_boost(0, 0, 8, 0, 12, false), ReadBoost::Normal);
+    assert_eq!(read_boost(2, 10, 0, 0, 12, false), ReadBoost::Urgent);
+    assert_eq!(read_boost(3, 30, 0, 1, 12, false), ReadBoost::Normal);
+    assert_eq!(read_boost(0, 30, 0, 1, 16, false), ReadBoost::Urgent);
+    assert_eq!(read_boost(0, 30, 0, 2, 16, false), ReadBoost::Normal);
 }
 
 /// A worker: runs the next read of the most deserving queue.
 #[inline(never)]
-fn work(scheduler: &'static Scheduler) {
+fn work(scheduler: &'static Scheduler, _reader: usize, _cpus: usize) {
     let _ = larp_core::thread_policy::apply_ring_e_thread("DirectStorage decompression");
     Scratch::keep_as_worker();
     #[cfg(windows)]
-    set_worker_priority(false);
+    set_worker_priority(ReadBoost::Background);
     #[cfg(windows)]
     static MIP_NORMAL_PRIO: OnceLock<bool> = OnceLock::new();
     #[cfg(windows)]
     let mip_normal_prio = default_on(&MIP_NORMAL_PRIO, "LARP_DSTORAGE_MIP_NORMAL_PRIO");
+    #[cfg(windows)]
+    let experimental_priority = mandy_streaming();
+    #[cfg(windows)]
+    if experimental_priority && _reader == 0 {
+        tracing::info!("dstorage: Mandy adaptive read priority enabled");
+    }
     let mut lanes = scheduler.lock();
     loop {
         let Some(mut job) = lanes.start() else {
             lanes = scheduler.work.wait(lanes).unwrap_or_else(|e| e.into_inner());
             continue;
         };
+        #[cfg(windows)]
+        let waiting = if experimental_priority {
+            lanes.lanes.values().map(|lane| lane.reads.len()).sum::<usize>()
+        } else { 0 };
         drop(lanes);
         stats::started(job.queued);
         #[cfg(windows)]
         let foreground = mip_normal_prio && (job.class >= 2 || matches!(job.into, Some(Destination::Buffer(_))));
         #[cfg(windows)]
-        if foreground {
-            set_worker_priority(true);
+        let boost = if experimental_priority {
+            read_boost(job.class, job.queued.age_ms(), waiting, _reader, _cpus, foreground)
+        } else if foreground { ReadBoost::Normal } else { ReadBoost::Background };
+        #[cfg(windows)]
+        if boost != ReadBoost::Background {
+            set_worker_priority(boost);
         }
         let result = execute(&job.request, job.into.as_ref());
         // Release source staging budget before synchronous mip landing so another
@@ -843,8 +897,8 @@ fn work(scheduler: &'static Scheduler) {
             larp_gpu::mips::landed(into, result.is_ok());
         }
         #[cfg(windows)]
-        if foreground {
-            set_worker_priority(false);
+        if boost != ReadBoost::Background {
+            set_worker_priority(ReadBoost::Background);
         }
         stats::finished(&job.request, *result.as_ref().unwrap_or(&Served::Failed));
         // Release the file handle before taking the scheduler lock and before

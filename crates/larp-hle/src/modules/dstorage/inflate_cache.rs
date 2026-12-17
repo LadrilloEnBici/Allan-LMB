@@ -226,10 +226,29 @@ fn serve_with_limit(request: &Request, limit: usize) -> Option<Arc<Vec<u8>>> {
     // On any read or zlib decode failure, return `None` without calling `fail`
     // so `dstorage::execute` falls through cleanly to `unpack` + `retry_archive`
     // (including the 64 KiB `.rpf` 4-byte tail recovery path).
+    // Preserve RAM-first lookup; only cold file requests consult disk.
+    let wanted = if !memory && super::mandy_streaming() {
+        super::store::wanted(request, super::file_id(request))
+    } else { None };
+    let stored = wanted.as_ref().and_then(|w| w.get());
+    if let Some(stored) = &stored
+        && !super::store::check()
+    {
+        let decoded = Arc::new(stored.bytes().to_vec());
+        bucket.lock().unwrap_or_else(|e| e.into_inner()).insert(key, decoded.clone(), limit);
+        return Some(decoded);
+    }
     let compressed = super::unpacked_source(request, 0).ok()?;
     let mut data = vec![0; size as usize];
     let n = super::inflate(&compressed, &mut data).ok()?;
     data.truncate(n);
+    if let Some(wanted) = wanted {
+        if let Some(stored) = &stored {
+            wanted.checked(request, stored.bytes(), Some(&data));
+        } else if n == size as usize && let Some(kept) = wanted.keep(&data) {
+            wanted.put(kept);
+        }
+    }
 
     let decoded = Arc::new(data);
     bucket

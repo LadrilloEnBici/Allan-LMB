@@ -93,6 +93,24 @@ pub(crate) fn block_for(dedicated: u64) -> u64 {
     }
 }
 
+/// Optional A/B profile: smaller streaming-texture allocation blocks only
+/// on adapters for which LMB would otherwise choose 32 MiB. Leave RT,
+/// buffer pools, budgets and the allocator's native default untouched.
+fn block_for_profile(dedicated: u64, compact: bool) -> u64 {
+    let native = block_for(dedicated);
+    if compact && native == SMALL_CARD_BLOCK { TINY_CARD_BLOCK } else { native }
+}
+
+#[cfg(test)]
+#[test]
+fn compact_texture_heaps_only_change_the_medium_small_card_tier() {
+    assert_eq!(block_for_profile(8 << 30, false), 32 << 20);
+    assert_eq!(block_for_profile(8 << 30, true), 16 << 20);
+    assert_eq!(block_for_profile(6 << 30, true), 16 << 20);
+    assert_eq!(block_for_profile(12 << 30, true), 64 << 20);
+    assert_eq!(block_for_profile(0, true), 64 << 20);
+}
+
 pub(crate) fn compacting_card(dedicated: u64) -> bool {
     dedicated != 0 && dedicated < SMALL_CARD
 }
@@ -214,7 +232,12 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
                     let adapter: IDXGIAdapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))?
                         .EnumAdapterByLuid(host.device.GetAdapterLuid())?;
                     let dedicated = adapter.GetDesc().map_or(0, |d| d.DedicatedVideoMemory as u64);
-                    let block = block_for(dedicated);
+                    let compact = std::env::var("LARP_COMPACT_TEXTURE_HEAPS").as_deref() == Ok("1");
+                    let block = block_for_profile(dedicated, compact);
+                    if compact {
+                        tracing::info!(native_mb = block_for(dedicated) >> 20, selected_mb = block >> 20,
+                            "placed textures: experimental compact heap profile");
+                    }
                     CHOSEN.store(block, Ordering::Relaxed);
                     let track = i32::from(compacting_card(host.adapter_memory()));
                     larp_d3d12ma_set_narrow_search(i32::from(crate::perf_flags::texheap_fast_search()));

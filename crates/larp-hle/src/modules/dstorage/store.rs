@@ -231,6 +231,8 @@ struct Store {
     active: RwLock<Active>,
     data_end: AtomicU64,
     cap: u64,
+    zlib_cap: u64,
+    zlib_bytes: AtomicU64,
     ghost: GhostFilter,
     queue: Mutex<VecDeque<Entry>>,
     wake: Condvar,
@@ -244,6 +246,12 @@ impl Store {
             active: RwLock::new(Active { data: dir.join("data.bin").into(), index: IndexMap::default() }),
             data_end: AtomicU64::new(HEADER),
             cap,
+            zlib_cap: if super::mandy_streaming() {
+                std::env::var("LARP_MANDY_ZLIB_CACHE_MB").ok()
+                    .and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(2048)
+                    .min(8192).saturating_mul(1 << 20).min(cap / 4)
+            } else { 0 },
+            zlib_bytes: AtomicU64::new(0),
             ghost: GhostFilter::new(enabled),
             queue: Mutex::new(VecDeque::new()),
             wake: Condvar::new(),
@@ -251,6 +259,8 @@ impl Store {
     }
 
     fn activate(&self, dir: &Path, files: &Files, index: IndexMap) {
+        self.zlib_bytes.store(index.iter().filter(|(key, _)| key.plain_zlib())
+            .map(|(_, loc)| loc.record_len()).sum(), Relaxed);
         ENTRIES.store(index.len() as u64, Relaxed);
         DATA_END.store(files.data_end, Relaxed);
         self.data_end.store(files.data_end, Relaxed);
@@ -262,7 +272,14 @@ impl Store {
         drop(old);
     }
 
+    fn zlib_room(&self, bytes: u64) -> bool {
+        self.zlib_cap > 0 && self.zlib_bytes.load(Relaxed).saturating_add(bytes) <= self.zlib_cap
+    }
+
     fn allows_keep(&self, key: &Key, len: usize, data_end: u64) -> bool {
+        if key.plain_zlib() && (!self.zlib_room(len as u64) || len != key.destination_size() as usize) {
+            return false;
+        }
         if self.cap == 0 {
             return false;
         }
@@ -929,6 +946,10 @@ fn append_entry(
         len,
         crc: zlib_rs::crc32::crc32(0, bytes),
     };
+    // A full experimental zlib allocation must not stop BCPack writes.
+    if entry.key.plain_zlib() && !store.zlib_room(loc.record_len()) {
+        return Ok(WriteOutcome::Oversized);
+    }
     if files.data_end.saturating_add(loc.record_len()) > store.cap {
         return Ok(WriteOutcome::OverCap);
     }
@@ -954,6 +975,9 @@ fn append_entry(
     write_all_at(&files.index, &record, files.index_end)?;
     if write_buf.capacity() > SCRATCH_RETAIN_CAP {
         *write_buf = Vec::new();
+    }
+    if entry.key.plain_zlib() {
+        store.zlib_bytes.fetch_add(loc.record_len(), Relaxed);
     }
     files.data_end += loc.record_len();
     files.index_end += INDEX_RECORD as u64;
@@ -1063,6 +1087,14 @@ impl Hash for Key {
 }
 
 impl Key {
+    fn plain_zlib(&self) -> bool {
+        u32::from_le_bytes(self.0[44..48].try_into().unwrap()) == ZLIB as u32
+    }
+
+    fn destination_size(&self) -> u32 {
+        u32::from_le_bytes(self.0[40..44].try_into().unwrap())
+    }
+
     fn of(file: &FileId, request: &Request) -> Key {
         let mut key = [0u8; KEY];
         let decoding = request.options & (ZLIB | BCPACK);
@@ -1087,10 +1119,15 @@ pub(crate) struct Wanted<'a> {
 
 /// The store's interest in a request: a BCPack request (with or without
 /// zlib) from a file the store can tell apart, while the store is open.
-/// zlib alone is not stored: its inflate is a small part of the requests'
-/// time, and a hit would read more bytes than the source it saves.
+/// Plain zlib files are optionally admitted by the Mandy streaming experiment.
+/// Native BCPack admission and the original file identity/format are unchanged.
 pub(crate) fn wanted<'a>(request: &Request, file: Option<&'a FileId>) -> Option<Wanted<'a>> {
-    if request.options & BCPACK == 0 {
+    if request.options & BCPACK == 0
+        && !(super::mandy_streaming()
+            && request.options == ZLIB
+            && (16 * 1024..=4 * 1024 * 1024).contains(&request.destination_size)
+            && request.source_size != 0)
+    {
         return None;
     }
     match STATE.load(Acquire) {
@@ -1209,6 +1246,9 @@ impl Wanted<'_> {
             return None;
         }
         let store = STORE.get()?;
+        if self.key.plain_zlib() && store.zlib_cap == 0 {
+            return None;
+        }
         self.get_from(store)
     }
 
@@ -1221,6 +1261,9 @@ impl Wanted<'_> {
             };
             (active.data.clone(), loc)
         };
+        if self.key.plain_zlib() && loc.len != self.key.destination_size() {
+            return None;
+        }
         match self.read(&data, loc) {
             Ok(stored) => {
                 HITS.fetch_add(1, Relaxed);
@@ -1445,6 +1488,38 @@ mod tests {
             path: file.path.clone(),
             bytes: Kept(payload),
         }
+    }
+
+    #[test]
+    fn mandy_zlib_roundtrip_respects_own_cap_and_preserves_bcpack() {
+        let dir = TempDir::new("mandy-zlib");
+        let mut store = Store::new(&dir.0, 64 << 20);
+        store.zlib_cap = 20 << 10;
+        let mut files = load(&store, &dir.0).expect("load store");
+        let file = fake_file("archive.rpf");
+        let mut a = make_entry(&file, 0, vec![17; 16 << 10]);
+        a.key.0[44..48].copy_from_slice(&(ZLIB as u32).to_le_bytes());
+        assert!(a.key.plain_zlib());
+        assert!(store.allows_keep(&a.key, 16 << 10, HEADER));
+        assert!(!store.allows_keep(&a.key, 4096, HEADER));
+        let mut b = make_entry(&file, 32768, vec![18; 16 << 10]);
+        b.key.0[44..48].copy_from_slice(&(ZLIB as u32).to_le_bytes());
+        let c = make_entry(&file, 65536, vec![19; 16 << 10]);
+        let mut scratch = Vec::new();
+        assert!(matches!(append_entry(&store, &mut files, &a, &mut scratch).unwrap(), WriteOutcome::Stored));
+        assert!(matches!(append_entry(&store, &mut files, &b, &mut scratch).unwrap(), WriteOutcome::Oversized));
+        assert!(matches!(append_entry(&store, &mut files, &c, &mut scratch).unwrap(), WriteOutcome::Stored));
+        let wanted = Wanted { key: a.key, file: &file };
+        assert_eq!(wanted.get_from(&store).unwrap().bytes(), a.bytes.0.as_slice());
+        let size = store.zlib_bytes.load(Relaxed);
+        drop(files);
+        READER.with(|c| c.borrow_mut().open = None);
+        let mut reloaded = Store::new(&dir.0, 64 << 20);
+        reloaded.zlib_cap = store.zlib_cap;
+        let _files = load(&reloaded, &dir.0).expect("reload store");
+        assert_eq!(reloaded.zlib_bytes.load(Relaxed), size);
+        assert_eq!(wanted.get_from(&reloaded).unwrap().bytes(), a.bytes.0.as_slice());
+        READER.with(|c| c.borrow_mut().open = None);
     }
 
     #[test]
