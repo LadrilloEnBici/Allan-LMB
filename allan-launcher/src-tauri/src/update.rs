@@ -4,16 +4,20 @@ use anyhow::{Context, Result, bail, ensure};
 use reqwest::{blocking::{Client, Response}, redirect::Policy};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{fs, io::{Cursor, Read}, path::Path, time::Duration};
+use std::{collections::{BTreeMap, BTreeSet}, fs, io::{Cursor, Read, Write}, path::{Path, PathBuf}, time::Duration};
 
 const ARCHIVE: &str = "allan-lmb-engine-win64.zip";
 const SUMS: &str = "SHA256SUMS.txt";
 const MARKER: &str = "<!-- allan-lmb-engine-update: true -->";
 const FEATURES_MARKER: &str = "<!-- allan-lmb-experimental-features: true -->";
+const PORTABLE_MARKER: &str = "<!-- allan-lmb-portable-update: true -->";
 pub(crate) const REPOSITORY: &str = "LadrilloEnBici/Allan-LMB";
 const ENGINE_FILES: [&str; 2] = ["bin/larp.exe", "bin/larp-znver5.exe"];
 const MAX_ZIP: u64 = 120 * 1024 * 1024;
 const MAX_EXE: u64 = 80 * 1024 * 1024;
+const MAX_PORTABLE: u64 = 512 * 1024 * 1024;
+const MAX_EXPANDED: u64 = 1024 * 1024 * 1024;
+const PORTABLE_ROOT: &str = "larp-more-better-v0.6.3-universal";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Channel { pub repository: String, pub installed: String }
@@ -47,7 +51,7 @@ struct Asset { name: String, browser_download_url: String, size: u64, #[serde(de
 #[derive(Debug, Deserialize)]
 struct Release { tag_name: String, body: Option<String>, draft: bool, prerelease: bool, assets: Vec<Asset> }
 #[derive(Serialize)]
-pub(crate) struct Info { pub enabled: bool, pub installed: String, pub available: bool, pub tag: Option<String>, pub notes: String, pub message: String }
+pub(crate) struct Info { pub enabled: bool, pub installed: String, pub available: bool, pub tag: Option<String>, pub kind: Option<&'static str>, pub notes: String, pub message: String }
 
 fn asset_url(repo: &str, tag: &str, name: &str) -> String { format!("https://github.com/{repo}/releases/download/{tag}/{name}") }
 fn matching_asset<'a>(release: &'a Release, repo: &str, name: &str, max: u64) -> Option<&'a Asset> {
@@ -58,6 +62,15 @@ fn compatible(release: &Release, repo: &str, installed: &str) -> bool {
     !repo.is_empty() && !release.draft && !release.prerelease && release.body.as_deref().unwrap_or("").contains(MARKER)
         && version(&release.tag_name).zip(version(installed)).is_some_and(|(new, old)| new > old)
         && matching_asset(release, repo, ARCHIVE, MAX_ZIP).is_some()
+        && matching_asset(release, repo, SUMS, 65536).is_some()
+}
+
+fn portable_name(tag: &str) -> String { format!("Allan-LMB-{tag}-win64.zip") }
+fn compatible_portable(release: &Release, repo: &str, installed: &str) -> bool {
+    repo == REPOSITORY && !release.draft && !release.prerelease && release.tag_name.starts_with('v')
+        && release.body.as_deref().unwrap_or("").contains(PORTABLE_MARKER)
+        && version(&release.tag_name).zip(version(installed)).is_some_and(|(new, old)| new > old)
+        && matching_asset(release, repo, &portable_name(&release.tag_name), MAX_PORTABLE).is_some()
         && matching_asset(release, repo, SUMS, 65536).is_some()
 }
 
@@ -82,10 +95,11 @@ fn latest(c: &Channel, http: &Client) -> Result<Option<Release>> {
 
 pub(crate) fn check(root: &Path) -> Result<Info> {
     let c = load_channel(root)?;
-    if c.repository.is_empty() { return Ok(Info { enabled: false, installed: c.installed, available: false, tag: None, notes: String::new(), message: "No dedicated Allan-LMB repository configured. The original Allan and LMB update channels cannot overwrite this fork.".into() }); }
-    let Some(release) = latest(&c, &client()?)? else { return Ok(Info { enabled:true, installed:c.installed, available:false, tag:None, notes:String::new(), message:"No stable Allan LMB release is available yet. Experimental builds are never offered by this updater.".into() }); };
-    let available = compatible(&release, &c.repository, &c.installed);
-    Ok(Info { enabled: true, installed: c.installed, tag: available.then_some(release.tag_name), notes: if available { release.body.unwrap_or_default().replace(MARKER, "") } else { String::new() }, available, message: if available { "Verified channel metadata. Download and checksum verification run only after you choose Install." } else { "No compatible newer engine release in this channel." }.into() })
+    if c.repository.is_empty() { return Ok(Info { enabled: false, installed: c.installed, available: false, tag: None, kind: None, notes: String::new(), message: "No dedicated Allan-LMB repository configured. The original Allan and LMB update channels cannot overwrite this fork.".into() }); }
+    let Some(release) = latest(&c, &client()?)? else { return Ok(Info { enabled:true, installed:c.installed, available:false, tag:None, kind:None, notes:String::new(), message:"No stable Allan LMB release is available yet. Experimental builds are never offered by this updater.".into() }); };
+    let kind = if compatible_portable(&release, &c.repository, &c.installed) { Some("portable") } else if compatible(&release, &c.repository, &c.installed) { Some("engine") } else { None };
+    let available = kind.is_some();
+    Ok(Info { enabled: true, installed: c.installed, tag: available.then_some(release.tag_name), kind, notes: if available { release.body.unwrap_or_default().replace(MARKER, "").replace(PORTABLE_MARKER, "").replace(FEATURES_MARKER, "") } else { String::new() }, available, message: if available { "Verified channel metadata. Download and checksum verification run only after you choose Install." } else { "No compatible newer release in this channel." }.into() })
 }
 
 fn checksum(text: &str, filename: &str) -> Option<String> {
@@ -94,6 +108,96 @@ fn checksum(text: &str, filename: &str) -> Option<String> {
         (name.trim().trim_start_matches('*') == filename && hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())).then(|| hash.to_ascii_lowercase())
     });
     let first = found.next()?; found.next().is_none().then_some(first)
+}
+
+fn safe_component(s: &str) -> bool {
+    let stem = s.split('.').next().unwrap_or("").to_ascii_uppercase();
+    !s.is_empty() && s.is_ascii() && s != "." && s != ".." && !s.ends_with([' ', '.']) && s.len() <= 180
+        && !s.chars().any(|c| c.is_control() || "/\\:<>\"|?*".contains(c))
+        && !["CON","PRN","AUX","NUL","CONIN$","CONOUT$"].contains(&stem.as_str())
+        && !((stem.starts_with("COM") || stem.starts_with("LPT")) && stem.len() == 4 && stem.as_bytes()[3].is_ascii_digit())
+}
+
+// Extract only into a newly created private staging directory. No original files are touched.
+fn extract_portable(bytes: &[u8], stage: &Path) -> Result<()> {
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes))?;
+    ensure!(zip.len() <= 3000, "Too many portable archive entries");
+    let mut total = 0u64; let mut seen = BTreeSet::new(); let mut hashes = BTreeMap::new();
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i)?;
+        ensure!(!entry.unix_mode().is_some_and(|m| m & 0o170000 == 0o120000), "Symlink in portable archive");
+        let name = entry.name().trim_end_matches('/').to_owned();
+        let parts: Vec<&str> = name.split('/').collect();
+        ensure!(parts.first() == Some(&PORTABLE_ROOT) && parts.iter().all(|p| safe_component(p)) && name.len() <= 600 && parts.len() <= 12, "Unsafe portable archive path: {name}");
+        if parts.len() == 1 { ensure!(entry.is_dir(), "Invalid portable root"); continue; }
+        let rel = parts[1..].join("/");
+        ensure!(!matches!(parts[1].to_ascii_lowercase().as_str(), "data" | "logs" | "saves" | "cache-v06" | "game-dir.txt" | "env.ini"), "Portable package must not contain local data");
+        let path = stage.join(&rel);
+        if entry.is_dir() { fs::create_dir_all(&path)?; continue; }
+        ensure!(seen.insert(rel.to_ascii_lowercase()), "Duplicate portable entry: {rel}");
+        let size = entry.size(); total = total.checked_add(size).context("Archive size overflow")?;
+        ensure!(size <= 160*1024*1024 && total <= MAX_EXPANDED, "Portable archive exceeds extraction limit");
+        fs::create_dir_all(path.parent().unwrap())?;
+        let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
+        let mut hash = Sha256::new(); let mut actual = 0u64; let mut buf = [0u8; 64*1024];
+        loop { let n = entry.read(&mut buf)?; if n == 0 { break; } actual += n as u64; ensure!(actual <= size, "Invalid expanded file size"); hash.update(&buf[..n]); file.write_all(&buf[..n])?; }
+        ensure!(actual == size, "Incomplete portable member");
+        if rel != SUMS { hashes.insert(rel, format!("{:x}",hash.finalize())); }
+    }
+    let manifest = fs::read_to_string(stage.join(SUMS))?;
+    let mut verified = BTreeSet::new();
+    for line in manifest.trim_start_matches('\u{feff}').lines().filter(|s| !s.trim().is_empty()) {
+        let (hash, name) = line.trim().split_once(char::is_whitespace).context("Invalid package manifest")?;
+        let name = name.trim();
+        ensure!(verified.insert(name) && hashes.get(name).is_some_and(|actual| actual.eq_ignore_ascii_case(hash)), "Portable manifest mismatch: {name}");
+    }
+    ensure!(verified.len() == hashes.len(), "Unlisted portable archive files");
+    for file in ["Allan LMB Launcher.exe", "bin/larp.exe", "bin/larp-znver5.exe", "bin/dependencies.ps1", "bin/launch.ps1", "launcher.cmd", "allan-lmb-channel.json", "options.ini"] {
+        ensure!(hashes.contains_key(file), "Missing required portable file: {file}");
+    }
+    Ok(())
+}
+
+fn copy_regular(src: &Path, dst: &Path) -> Result<()> {
+    if !src.try_exists()? { return Ok(()); }
+    let m = fs::symlink_metadata(src)?; ensure!(m.is_file() && !m.file_type().is_symlink() && m.len() <= 4*1024*1024, "Unsafe local config: {}", src.display());
+    #[cfg(windows)] { use std::os::windows::fs::MetadataExt; ensure!(m.file_attributes() & 0x400 == 0, "Linked local config"); }
+    fs::copy(src,dst)?; Ok(())
+}
+
+fn install_portable_bytes(root: &Path, tag: &str, bytes: &[u8]) -> Result<PathBuf> {
+    ensure!(tag.starts_with('v') && version(tag).is_some(), "Invalid version tag");
+    let root = root.canonicalize()?; let parent = root.parent().context("Package must have a parent folder")?;
+    let dest = parent.join(format!("Allan-LMB-{tag}"));
+    ensure!(!dest.try_exists()?, "Target already exists: {}",dest.display());
+    let stage = tempfile::Builder::new().prefix(".allan-portable-").tempdir_in(parent)?;
+    extract_portable(bytes, stage.path())?;
+    let channel = load_channel(stage.path())?;
+    ensure!(channel.installed == tag.trim_start_matches('v') && channel.repository == REPOSITORY, "Portable package version/channel mismatch");
+    for name in ["game-dir.txt", "bindings.ini", "options.ini", "allan-lmb-preferences.json"] { copy_regular(&root.join(name), &stage.path().join(name))?; }
+    let options = stage.path().join("options.ini"); let native = fs::read_to_string(&options)?;
+    super::write_text(&options, &super::merge_ini(&native, &BTreeMap::from([("updates".into(), "off".into())])))?;
+    super::saves::copy_update_saves(&root, stage.path())?;
+    // A same-volume rename publishes the fully prepared new installation; the old install remains intact.
+    fs::rename(stage.path(), &dest).context("Could not publish the new portable folder")?;
+    Ok(dest)
+}
+
+pub(crate) fn install_portable(root: &Path, tag: &str) -> Result<PathBuf> {
+    let c = load_channel(root)?; let http = client()?; ensure!(!c.repository.is_empty(), "Update channel disabled");
+    let release = latest(&c, &http)?.context("No stable release found")?;
+    ensure!(tag == release.tag_name && compatible_portable(&release, &c.repository, &c.installed), "Portable release changed or is incompatible; check again");
+    let name = portable_name(tag); let artifact = matching_asset(&release, &c.repository, &name, MAX_PORTABLE).unwrap();
+    let sums = matching_asset(&release, &c.repository, SUMS, 65536).unwrap();
+    let text = String::from_utf8(read_limited(http.get(&sums.browser_download_url).send()?, 65536)?)?;
+    let expected = checksum(&text, &name).context("Missing unique portable SHA-256")?;
+    let bytes = read_limited(http.get(&artifact.browser_download_url).timeout(Duration::from_secs(900)).send()?, MAX_PORTABLE)?;
+    ensure!(bytes.len() as u64 == artifact.size, "Incomplete portable download");
+    let actual = format!("{:x}", Sha256::digest(&bytes)); ensure!(actual == expected, "Portable SHA-256 mismatch");
+    if let Some(digest) = &artifact.digest { ensure!(digest == &format!("sha256:{actual}"), "GitHub asset digest mismatch"); }
+    #[cfg(windows)] let _start = StartLock::acquire()?;
+    super::ensure_engine_closed()?;
+    install_portable_bytes(root, tag, &bytes)
 }
 
 fn engine_payload(bytes: &[u8]) -> Result<[Vec<u8>; 2]> {
@@ -216,6 +320,31 @@ mod tests {
     use super::*;
     use std::io::Write;
     fn release(repo: &str) -> Release { let tag = "v0.1.1"; Release { tag_name: tag.into(), body: Some(MARKER.into()), draft: false, prerelease: false, assets: [ARCHIVE, SUMS].into_iter().map(|name| Asset { name: name.into(), browser_download_url: asset_url(repo, tag, name), size: 100, digest: None }).collect() } }
+    #[test] fn portable_updates_require_explicit_stable_marker_and_exact_asset() {
+        let mut r = release(REPOSITORY); r.tag_name = "v0.1.4".into(); r.body = Some(PORTABLE_MARKER.into());
+        r.assets = [portable_name(&r.tag_name), SUMS.into()].into_iter().map(|name| Asset { browser_download_url: asset_url(REPOSITORY,&r.tag_name,&name), name, size: 100, digest: None }).collect();
+        assert!(compatible_portable(&r, REPOSITORY, "0.1.3")); assert!(!compatible(&r, REPOSITORY, "0.1.3"));
+        assert!(!compatible_portable(&r, REPOSITORY, "0.1.4")); r.prerelease = true; assert!(!compatible_portable(&r, REPOSITORY, "0.1.3"));
+        r.prerelease = false; r.assets[0].browser_download_url = "https://different.example/zip".into(); assert!(!compatible_portable(&r, REPOSITORY, "0.1.3"));
+    }
+    #[test] fn portable_extraction_checks_real_package_and_rejects_bad_paths() {
+        let tmp=tempfile::tempdir().unwrap(); let bad = archive(&["larp-more-better-v0.6.3-universal/../escape.exe"]);
+        assert!(extract_portable(&bad, tmp.path()).is_err());
+        if let Some(path) = std::env::var_os("ALLAN_TEST_PORTABLE_ZIP") {
+            let bytes=fs::read(path).unwrap(); let parent=tempfile::tempdir().unwrap(); let old=parent.path().join("old"); fs::create_dir(&old).unwrap();
+            let game=parent.path().join("game"); fs::create_dir(&game).unwrap(); fs::write(game.join("MicrosoftGame.config"), "<Game><TitleId>1234ABCD</TitleId></Game>").unwrap();
+            fs::write(old.join("game-dir.txt"), game.to_str().unwrap()).unwrap(); fs::write(old.join("options.ini"), "updates = on\nframe_rate = 60\n").unwrap();
+            let save="data/1234ABCD/saves/0009000000000001/00000000-0000-0000-0000-000000000000/SARC0001~0000000000000001/v1/slot";
+            fs::create_dir_all(old.join(save).parent().unwrap()).unwrap(); fs::write(old.join(save), b"test save").unwrap();
+            fs::write(old.join("data/1234ABCD/settings.ini"), "frame_rate = 60").unwrap();
+            let new=install_portable_bytes(&old,"v0.1.3",&bytes).unwrap(); assert!(new.join("Allan LMB Launcher.exe").is_file());
+            assert_eq!(fs::read_to_string(old.join("options.ini")).unwrap(), "updates = on\nframe_rate = 60\n");
+            assert_eq!(super::super::parse_ini(&fs::read_to_string(new.join("options.ini")).unwrap())["updates"], "off");
+            assert_eq!(fs::read(new.join(save)).unwrap(), b"test save"); assert_eq!(fs::read(old.join(save)).unwrap(), b"test save");
+            assert_eq!(fs::read_to_string(new.join("data/1234ABCD/settings.ini")).unwrap(), "frame_rate = 60");
+            assert!(install_portable_bytes(&old,"v0.1.3",&bytes).is_err());
+        }
+    }
     #[test] fn only_separate_explicit_channel() {
         assert!(repository("LadrilloEnBici/Allan").is_err()); assert!(repository("larp-more-better/larp-more-better").is_err()); assert!(repository("../x").is_err());
         let repo = REPOSITORY; assert_eq!(Channel::default().repository, repo); assert!(repository("user/Allan-LMB").is_err()); let mut r = release(repo); assert!(compatible(&r, repo, "0.1.0"));

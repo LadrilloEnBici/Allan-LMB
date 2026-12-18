@@ -120,6 +120,22 @@ fn collect(dir: &Path) -> Result<Files> {
     Ok(out)
 }
 fn current(root: &Path) -> Result<Files> { collect(&child_dir(&title_dir(root, false)?, "saves", false)?) }
+
+// Copy the active title's validated saves and native settings into an empty update folder.
+// The original installation and snapshots remain unchanged; do not copy caches or account storage.
+pub(crate) fn copy_update_saves(root: &Path, new_root: &Path) -> Result<()> {
+    if title_id(root).is_err() { return Ok(()); }
+    let source = title_dir(root,false)?; let files = current(root)?;
+    let settings = source.join("settings.ini");
+    if files.is_empty() && !settings.try_exists()? { return Ok(()); }
+    let target=title_dir(new_root,true)?;
+    if !files.is_empty() {
+        let dir=child_dir(&target,"saves",true)?;
+        for (p,b) in files { let f=dir.join(p); fs::create_dir_all(f.parent().unwrap())?; let mut out=fs::OpenOptions::new().write(true).create_new(true).open(f)?; out.write_all(&b)?; }
+    }
+    if settings.try_exists()? { let m=fs::symlink_metadata(&settings)?; ensure!(plain(&m) && m.is_file() && m.len() <= 4*1024*1024, "Unsafe native settings file"); fs::copy(settings,target.join("settings.ini"))?; }
+    Ok(())
+}
 #[derive(Serialize)]
 pub struct Slot { id: String, name: String, files: usize, version: u32 }
 fn slots(f: &Files) -> Vec<Slot> {

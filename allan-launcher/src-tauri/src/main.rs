@@ -387,12 +387,25 @@ async fn install_update(app: tauri::AppHandle, tag: String) -> Reply<update::Cha
     })())).await.map_err(|e| e.to_string())?
 }
 
+#[tauri::command]
+async fn install_portable_update(app: tauri::AppHandle, tag: String) -> Reply<String> {
+    use tauri::Manager;
+    tauri::async_runtime::spawn_blocking(move || reply((|| {
+        let state = app.state::<Launcher>();
+        let _guard = state.operation.lock().unwrap_or_else(|e|e.into_inner());
+        if state.runner.lock().unwrap_or_else(|e|e.into_inner()).running()? { bail!("Close LMB before updating") }
+        let path = update::install_portable(&state.root,&tag)?;
+        let _ = Command::new("explorer.exe").arg(&path).spawn();
+        Ok(path.to_string_lossy().into_owned())
+    })())).await.map_err(|e|e.to_string())?
+}
+
 fn main() {
     // Installed beside the official package, with a separate user-data root.
     let root = std::env::var_os("ALLAN_LMB_ROOT").map(PathBuf::from).or_else(|| std::env::current_exe().ok()?.parent().map(Path::to_owned)).expect("Cannot locate launcher folder");
     tauri::Builder::default().plugin(tauri_plugin_dialog::init())
         .manage(Launcher { root, runner: Mutex::new(Runner::default()), operation: Mutex::new(()) })
-        .invoke_handler(tauri::generate_handler![bootstrap, save_game_dir, save_preferences, reset_defaults, play, open_folder, set_channel, check_update, install_update, save_info, preview_save, export_save, import_save, capture_profile, restore_profile, check_dependencies, repair_xess])
+        .invoke_handler(tauri::generate_handler![bootstrap, save_game_dir, save_preferences, reset_defaults, play, open_folder, set_channel, check_update, install_update, install_portable_update, save_info, preview_save, export_save, import_save, capture_profile, restore_profile, check_dependencies, repair_xess])
         .run(tauri::generate_context!()).expect("Allan LMB launcher failed to start");
 }
 
