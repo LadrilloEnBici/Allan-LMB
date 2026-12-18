@@ -42,6 +42,9 @@ const FIELDS:&[(&str,&[&str])]=&[
 ("graphics.vignette",&["true","false"]),
 ("graphics.depth_of_field",&["true","false"]),
 ("graphics.heatwave",&["true","false"]),
+("graphics.aniso_16",&["true","false"]),
+("graphics.weather_fix",&["true","false"]),
+("graphics.rr_rt_blend",&["off","on"]),
 ("controls.kbm_enabled",&["true","false"]),
 ("controls.keyboard_driving",&["true","false"]),
 ("controls.mixed_input",&["true","false"]),
@@ -60,6 +63,7 @@ const FIELDS:&[(&str,&[&str])]=&[
 ("graphics.low_memory",&["auto","on","off"]),
 ("graphics.prewarm_tier",&["full","fast"]),
 ("ui.panel_color",&["graphite","plum","violet","wine","black","navy"]),
+("ui.panel_corner",&["top-left","top-right","bottom-left","bottom-right"]),
 ("ui.panel_opacity",&["50","60","75","90","100"]),
 ("ui.panel_scale",&["75","100","125","150"]),
 ("ui.check_updates",&["false"]),
@@ -156,11 +160,43 @@ fn mfg_override_warning(root:&Path)->Option<String>{
     }
     None
 }
-#[derive(Serialize)]struct Snapshot{game_dir:String, options:BTreeMap<String,String>,setup_done:bool,console:String,title_id:Option<String>,root:String,mfg_override:Option<String>}
+#[derive(Serialize)]struct Runtimes{dlss:bool,fsr:bool,xess:bool,xefg:bool,mfg:bool,heap_helper:bool}
+fn probe_runtimes(root:&Path)->Runtimes{
+    let bin=root.join("bin");
+    let dlss=bin.join("streamline/sl.interposer.dll").is_file()&&bin.join("streamline/nvngx_dlss.dll").is_file();
+    let fsr=bin.join("fsr/amd_fidelityfx_loader_dx12.dll").is_file();
+    let xess=bin.join("xess/libxess.dll").is_file()||bin.join("libxess.dll").is_file();
+    let xefg=bin.join("xess/libxess_fg.dll").is_file()||bin.join("mfg/RTXMFG-XeSS/libxess_fg.dll").is_file()||bin.join("libxess_fg.dll").is_file();
+    let mfg=bin.join("mfg/MFGUnlocker.dll").is_file()||bin.join("mfg/winmm.dll").is_file()||bin.join("winmm.dll").is_file();
+    let heap_helper=root.join("allan-nvidia-heap.exe").is_file()||root.parent().and_then(Path::parent).is_some_and(|p|p.join("allan-nvidia-heap.exe").is_file());
+    Runtimes{dlss,fsr,xess,xefg,mfg,heap_helper}
+}
+fn read_fps_series(root:&Path)->Vec<f32>{
+    use std::io::{Seek,SeekFrom};
+    let p=root.join("logs/play.log.err");
+    let Ok(mut f)=fs::File::open(&p) else{return Vec::new()};
+    let Ok(meta)=f.metadata() else{return Vec::new()};
+    if meta.len()>192*1024{let _=f.seek(SeekFrom::End(-192*1024));}
+    let mut buf=Vec::new();if f.read_to_end(&mut buf).is_err(){return Vec::new()}
+    let text=String::from_utf8_lossy(&buf);
+    let mut vals=Vec::new();
+    for line in text.lines(){
+        if let Some(idx)=line.find(" fps, "){
+            let head=&line[..idx];
+            if let Some(tok)=head.split_whitespace().last(){
+                if let Ok(v)=tok.parse::<f32>(){if v.is_finite()&&v>0.1&&v<500.0{vals.push((v*10.0).round()/10.0);}}
+            }
+        }
+    }
+    if vals.len()>20{vals.drain(..vals.len()-20);}
+    vals
+}
+#[derive(Serialize)]struct Snapshot{game_dir:String, options:BTreeMap<String,String>,setup_done:bool,console:String,title_id:Option<String>,root:String,mfg_override:Option<String>,runtimes:Runtimes,fps_series:Vec<f32>,last_exit:Option<i64>}
 #[tauri::command]fn bootstrap(app:State<App>)->Reply<Snapshot>{reply((||{
     let doc=config(&app.root)?;
     ensure!(current(&doc,"meta.last_version").as_deref()==Some(BASE),"Expected native 0.7.0-hotfix2 configuration");
-    Ok(Snapshot{game_dir:read_game(&app.root),options:FIELDS.iter().filter_map(|(key,_)|Some((key.to_string(),current(&doc,key)?))).collect(),setup_done:current(&doc,"meta.setup_done").as_deref()==Some("true"),console:current(&doc,"meta.console").unwrap_or_default(),title_id:saves::title_id(&app.root).ok(),root:app.root.display().to_string(),mfg_override:mfg_override_warning(&app.root)})
+    let last_exit=fs::read_to_string(app.root.join("logs/session.json")).ok().and_then(|s|serde_json::from_str::<serde_json::Value>(&s).ok()).and_then(|v|v["exit_code"].as_i64());
+    Ok(Snapshot{game_dir:read_game(&app.root),options:FIELDS.iter().filter_map(|(key,_)|Some((key.to_string(),current(&doc,key)?))).collect(),setup_done:current(&doc,"meta.setup_done").as_deref()==Some("true"),console:current(&doc,"meta.console").unwrap_or_default(),title_id:saves::title_id(&app.root).ok(),root:app.root.display().to_string(),mfg_override:mfg_override_warning(&app.root),runtimes:probe_runtimes(&app.root),fps_series:read_fps_series(&app.root),last_exit})
 })())}
 fn persist_config(root:&Path,raw:&str,text:&str)->Result<()>{
     if raw==text{return Ok(())}
@@ -217,6 +253,12 @@ fn persist_config(root:&Path,raw:&str,text:&str)->Result<()>{
     Ok(format!("Latest stable Allan release: {tag}. This test build does not install releases automatically. A new v0.7-compatible complete package must be validated before enabling installation."))
 })())).await.map_err(|e|e.to_string())?}
 #[tauri::command]fn release_page()->Reply<()>{reply(Command::new("explorer.exe").arg("https://github.com/LadrilloEnBici/Allan-LMB/releases").spawn().map(|_|()).map_err(Into::into))}
+#[tauri::command]fn run_heap_helper(app:State<App>)->Reply<String>{reply((||{
+    let candidates=[app.root.join("allan-nvidia-heap.exe"),app.root.parent().unwrap_or(&app.root).join("allan-nvidia-heap.exe"),app.root.parent().and_then(Path::parent).unwrap_or(&app.root).join("allan-nvidia-heap.exe")];
+    let helper=candidates.into_iter().find(|p|p.is_file()).context("allan-nvidia-heap.exe not found next to the launcher")?;
+    Command::new("explorer.exe").arg(&helper).spawn().context("Starting NVIDIA shader heap helper")?;
+    Ok("Launched NVIDIA shader heap helper. Accept the Administrator prompt to apply 2048 MiB.".into())
+})())}
 #[tauri::command]fn save_info(app:State<App>)->Reply<saves::Info>{reply(guarded(&app,saves::info))}
 #[tauri::command]fn preview_save(app:State<App>,path:String)->Reply<saves::Preview>{reply(guarded(&app,|r|saves::preview(r,Path::new(&path))))}
 #[tauri::command]fn export_save(app:State<App>,path:String,selected:Vec<String>)->Reply<()>{reply(guarded(&app,|r|saves::export(r,Path::new(&path),&selected)))}
@@ -227,7 +269,7 @@ fn main(){
     let root=std::env::current_exe().expect("launcher path").parent().unwrap().to_owned();
     if !root.join("lmb.toml").exists() && verify(&root).is_ok(){let _=std::fs::OpenOptions::new().write(true).create_new(true).open(root.join("lmb.toml")).and_then(|mut f|{use std::io::Write;f.write_all(include_bytes!("stock-v070.toml"))});}
     tauri::Builder::default().plugin(tauri_plugin_dialog::init()).manage(App{root,op:Mutex::new(())})
-    .invoke_handler(tauri::generate_handler![bootstrap,settings,setup,play,hardware,launch_status,logs,check_base,check_update,release_page,save_info,preview_save,export_save,import_save,capture_profile,restore_profile])
+    .invoke_handler(tauri::generate_handler![bootstrap,settings,setup,play,hardware,launch_status,logs,check_base,check_update,release_page,run_heap_helper,save_info,preview_save,export_save,import_save,capture_profile,restore_profile])
     .run(tauri::generate_context!()).expect("Alan LMB startup");
 }
 #[cfg(test)]mod tests{

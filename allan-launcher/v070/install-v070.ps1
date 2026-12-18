@@ -23,7 +23,7 @@ function Check-Package([string]$package) {
 }
 if($VerifyOnly){Check-Package $target;exit 0}
 $frontend=Join-Path $root 'allan-lmb-v070-direct.exe'
-if(!(Test-Path -LiteralPath $frontend -PathType Leaf) -or (Get-FileHash -LiteralPath $frontend -Algorithm SHA256).Hash -ne '371e91d7d9e96454579494d2aab70891bc79787379106f78958fb806bf775129'){throw 'Allan frontend missing or altered; extract the release ZIP again.'}
+if(!(Test-Path -LiteralPath $frontend -PathType Leaf) -or (Get-FileHash -LiteralPath $frontend -Algorithm SHA256).Hash -ne '58cb53ea629fe471294cbdbb680c4f2028fcfe1bf08c71f88136780dd419303b'){throw 'Allan frontend missing or altered; extract the release ZIP again.'}
 if(Test-Path -LiteralPath $target){throw 'Installation folder already exists. To prevent overwriting your saves and settings, use a fresh folder for this release.'}
 $stage=Join-Path $root ('install-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $stage | Out-Null
@@ -44,6 +44,24 @@ $heapHelper=Join-Path $root 'allan-nvidia-heap.exe'
 if(Test-Path -LiteralPath $heapHelper -PathType Leaf){
     if((Get-FileHash -LiteralPath $heapHelper -Algorithm SHA256).Hash -ne 'd8a7b21f2cbf05e3e682b0d91434a94557560ed43696fedf9d06c67b2ee87af0'){throw 'NVIDIA heap helper altered; extract the release ZIP again.'}
     Copy-Item -LiteralPath $heapHelper -Destination (Join-Path $package 'allan-nvidia-heap.exe')
+}
+$xessSrc=Join-Path $root 'xess'
+if(Test-Path -LiteralPath $xessSrc -PathType Container){
+    $xessPins=@{
+        'libxess.dll'='251659dd84a3e84de67c886a4186e01f3eca49b00641906fe38bb6b807e5d5b7'
+        'libxess_fg.dll'='ec5e0c65e075570c6ede72618bb666d0be0c2e10b2ea9762c0fe8cb8e375ab27'
+        'libxell.dll'='d2030dcd694fda8f2ec7e044b13e6db8f0b56d4ba9113a5efad334e3f3ded8c7'
+        'LICENSE.txt'='784be42c39a4a4d03cf85d88e15e59d75828fca773ce45b8dbfffbd7eaf208df'
+        'third-party-programs.txt'='e8d8899dbfc4de0e8ca25560be9358e03c1405d7c956d20a1838c3c709b9b51c'
+    }
+    $xessDst=Join-Path $package 'bin\xess'
+    New-Item -ItemType Directory -Path $xessDst -Force | Out-Null
+    foreach($k in $xessPins.Keys){
+        $sf=Join-Path $xessSrc $k
+        if(!(Test-Path -LiteralPath $sf -PathType Leaf) -or (Get-FileHash -LiteralPath $sf -Algorithm SHA256).Hash -ne $xessPins[$k]){throw "Bundled Intel XeSS file missing or altered: $k"}
+        Copy-Item -LiteralPath $sf -Destination (Join-Path $xessDst $k) -Force
+    }
+    Write-Host 'Verified and installed official Intel XeSS SDK DLLs (bin\xess).'
 }
 # Fresh destination only. Nothing in a prior installation is replaced.
 Move-Item -LiteralPath $package -Destination $target
