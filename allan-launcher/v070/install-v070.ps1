@@ -23,7 +23,7 @@ function Check-Package([string]$package) {
 }
 if($VerifyOnly){Check-Package $target;exit 0}
 $frontend=Join-Path $root 'allan-lmb-v070-direct.exe'
-if(!(Test-Path -LiteralPath $frontend -PathType Leaf) -or (Get-FileHash -LiteralPath $frontend -Algorithm SHA256).Hash -ne '58cb53ea629fe471294cbdbb680c4f2028fcfe1bf08c71f88136780dd419303b'){throw 'Allan frontend missing or altered; extract the release ZIP again.'}
+if(!(Test-Path -LiteralPath $frontend -PathType Leaf) -or (Get-FileHash -LiteralPath $frontend -Algorithm SHA256).Hash -ne 'c9db4e409a5b524db0574c34efb0258641e43f65de1a9e8d367678de1a85af61'){throw 'Allan frontend missing or altered; extract the release ZIP again.'}
 if(Test-Path -LiteralPath $target){throw 'Installation folder already exists. To prevent overwriting your saves and settings, use a fresh folder for this release.'}
 $stage=Join-Path $root ('install-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $stage | Out-Null

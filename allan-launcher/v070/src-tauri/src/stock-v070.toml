@@ -32,7 +32,7 @@ upscaler = "dlss-rr"
 upscaler_mode = "balanced"
 rr_mode = "default"
 dlss_preset = "default"
-sharpen_mode = "nis"
+sharpen_mode = "off"
 frame_generator = "dlss"
 frame_generation = "off"
 streamline = "auto"
@@ -68,6 +68,11 @@ stream_budget = 0
 card_budget = 0
 
 [graphics.game]
+vrs_enabled = "off"
+sharpen_intensity = "0"
+upscaler_sharpening = "0.15"
+manual_mip_bias = "0"
+transfer_queues_enabled = "on"
 
 [controls]
 kbm_enabled = true
@@ -113,7 +118,9 @@ reduce_motion = false
 check_updates = false
 
 [overrides]
-# IN CASE YOU'RE EXPERIENCING FLICKER WITH RR, UNCOMMENT THIS:
+LARP_TEXTURE_BIAS = "0"
+LARP_DSTORAGE_LOW_IO_PRIO = "0"
+# IN CASE YOU'RE EXPERIENCING FLICKER WITH RR, CHANGE ABOVE TO "nvidia":
 # LARP_TEXTURE_BIAS = "nvidia"
 # Helpful optional overrides (uncomment as needed):
 # LARP_DLSS_RR_PRESET = "d"       # try "d" or "e" if default RR model shimmers

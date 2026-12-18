@@ -33,6 +33,7 @@ const FIELDS:&[(&str,&[&str])]=&[
 ("graphics.xess_fg",&["auto","on","off"]),
 ("graphics.upscaler",&["dlss","dlss-rr","fsr","xess","off"]),
 ("graphics.upscaler_mode",&["native","quality","balanced","performance"]),
+("graphics.sharpen_mode",&["off","cas","nis"]),
 ("graphics.reflex",&["off","on","boost"]),
 ("display.resolution",&["match_monitor","1280x720","1664x936","1920x1080","2560x1080","2560x1440","3440x1440","3840x1600","3840x2160","5120x1440"]),
 ("display.frame_rate",&["0","30","40","60","120"]),

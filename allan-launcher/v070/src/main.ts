@@ -78,6 +78,7 @@ const groups: [string, [string, string, string, string[]][]][] = [
     [
       ['graphics.upscaler', 'Upscaler', 'DLSS is recommended on RTX. XeSS uses bin/xess/libxess.dll.', ['dlss', 'dlss-rr', 'fsr', 'xess', 'off']],
       ['graphics.upscaler_mode', 'Render scale', 'Native is sharpest (DLAA); Quality/Balanced lower GPU load.', ['native', 'quality', 'balanced', 'performance']],
+      ['graphics.sharpen_mode', 'Sharpening', 'Off keeps thin power lines clean; CAS/NIS add post sharpening.', ['off', 'cas', 'nis']],
       ['graphics.frame_generator', 'Frame generator', 'MVFG uses the native LMB presenter; FSR supports 2x.', ['dlss', 'fsr', 'mvfg', 'ditto']],
       ['graphics.frame_generation', 'Multiplier', 'MVFG and DLSS+MFG Unlocker support 2x–6x. FSR is 2x only.', ['off', '2x', '3x', '4x', '5x', '6x']],
       ['graphics.streamline', 'Streamline', 'Auto enables NVIDIA Streamline when needed.', ['auto', 'on', 'off']],
@@ -408,6 +409,7 @@ function settingsPage() {
           <div class="panel-pad">
             <p class="muted-copy">Stage comparison values before saving. Your current gameplay settings stay untouched until you click Save.</p>
             <div class="btn-row">
+              <button id="crisp8" class="btn-primary" ${dis()}>Stage Allan 8 GB crisp</button>
               <button id="baseline" class="btn-secondary" ${dis()}>Stage 8 GB 1080p baseline</button>
               <button id="palette" class="btn-secondary" ${dis()}>Stage Allan violet HUD</button>
             </div>
@@ -534,7 +536,7 @@ function show() {
             )
             .join('')}
         </nav>
-        <div class="rail-bottom"><span class="rail-ver">0.2.2</span></div>
+        <div class="rail-bottom"><span class="rail-ver">0.2.3</span></div>
       </aside>
 
       <div class="workspace">
@@ -634,6 +636,24 @@ function show() {
     };
   });
 
+  on('crisp8', () => {
+    Object.entries({
+      'display.resolution': 'match_monitor',
+      'display.frame_rate': '30',
+      'graphics.upscaler': 'dlss',
+      'graphics.upscaler_mode': 'balanced',
+      'graphics.sharpen_mode': 'off',
+      'graphics.frame_generator': 'dlss',
+      'graphics.frame_generation': '2x',
+      'graphics.reflex': 'on',
+      'graphics.vram_limit': '80',
+      'graphics.depth_of_field': 'false',
+      'graphics.vignette': 'false',
+      'graphics.aniso_16': 'true',
+      'graphics.rr_rt_blend': 'off',
+    }).forEach(([k, v]) => stage(k, v));
+    show();
+  });
   on('baseline', () => {
     Object.entries({
       'display.resolution': '1920x1080',
