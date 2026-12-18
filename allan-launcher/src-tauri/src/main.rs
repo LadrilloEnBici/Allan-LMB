@@ -195,6 +195,35 @@ fn launch_args(root: &Path, profile: &str) -> Result<Vec<std::ffi::OsString>> {
 
 fn powershell() -> PathBuf { std::env::var_os("WINDIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows")).join(r"System32\WindowsPowerShell\v1.0\powershell.exe") }
 
+fn dependency_script(root: &Path, mode: &str) -> Result<String> {
+    use std::os::windows::process::CommandExt;
+    anyhow::ensure!(matches!(mode, "CheckJson" | "InstallXeSS"), "Unknown dependency action");
+    let script = root.join("bin/dependencies.ps1");
+    anyhow::ensure!(script.is_file(), "Dependency checker is missing. Re-extract the portable package.");
+    let out = Command::new(powershell()).args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(script).args(["-Mode", mode]).current_dir(root).creation_flags(0x08000000).output()?;
+    anyhow::ensure!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr).trim());
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+#[tauri::command]
+async fn check_dependencies(state: State<'_, Launcher>) -> Reply<serde_json::Value> {
+    let root = state.root.clone();
+    tauri::async_runtime::spawn_blocking(move || reply((|| serde_json::from_str(&dependency_script(&root, "CheckJson")?).context("Reading dependency report"))())).await.map_err(|e|e.to_string())?
+}
+
+#[tauri::command]
+async fn repair_xess(app: tauri::AppHandle) -> Reply<String> {
+    use tauri::Manager;
+    tauri::async_runtime::spawn_blocking(move || reply((|| {
+        let state = app.state::<Launcher>();
+        let _operation = state.operation.lock().unwrap_or_else(|e| e.into_inner());
+        if state.runner.lock().unwrap_or_else(|e|e.into_inner()).running()? { bail!("Close the game first") }
+        ensure_engine_closed()?;
+        dependency_script(&state.root, "InstallXeSS")
+    })())).await.map_err(|e|e.to_string())?
+}
+
 fn ensure_engine_closed() -> Result<()> {
     use std::os::windows::process::CommandExt;
     let out = Command::new(powershell()).args(["-NoProfile","-NonInteractive","-Command","$ErrorActionPreference='Stop'; if (Get-Process -Name 'larp','larp-znver5','larp-alderlake','larp-diag','larp-bench','allan','allan-znver5','vodka','vodka-znver5' -ErrorAction SilentlyContinue) { exit 3 }; exit 0"]).creation_flags(0x08000000).output()?;
@@ -363,7 +392,7 @@ fn main() {
     let root = std::env::var_os("ALLAN_LMB_ROOT").map(PathBuf::from).or_else(|| std::env::current_exe().ok()?.parent().map(Path::to_owned)).expect("Cannot locate launcher folder");
     tauri::Builder::default().plugin(tauri_plugin_dialog::init())
         .manage(Launcher { root, runner: Mutex::new(Runner::default()), operation: Mutex::new(()) })
-        .invoke_handler(tauri::generate_handler![bootstrap, save_game_dir, save_preferences, reset_defaults, play, open_folder, set_channel, check_update, install_update, save_info, preview_save, export_save, import_save, capture_profile, restore_profile])
+        .invoke_handler(tauri::generate_handler![bootstrap, save_game_dir, save_preferences, reset_defaults, play, open_folder, set_channel, check_update, install_update, save_info, preview_save, export_save, import_save, capture_profile, restore_profile, check_dependencies, repair_xess])
         .run(tauri::generate_context!()).expect("Allan LMB launcher failed to start");
 }
 

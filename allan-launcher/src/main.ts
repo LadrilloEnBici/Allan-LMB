@@ -9,7 +9,9 @@ type Channel = { repository: string; installed: string };
 type Prefs = { profile: string; hud: string; virtual_rebar: boolean; clarity: boolean; mandy_streaming: boolean; compact_texture_heaps:boolean };
 type Snapshot = { root: string; engine_version: string; launcher_version: string; ready: boolean; game_dir: string; game_valid: boolean; title_id: string|null; preferences: Prefs; options: Record<string,string>; channel: Channel; running: boolean; stage: string; last_exit: number | null; experiments_available:boolean; mandy_available:boolean; compact_heaps_available:boolean };
 type Update = { enabled: boolean; installed: string; available: boolean; tag: string | null; notes: string; message: string };
-type Page = 'Play' | 'Graphics' | 'Controls' | 'Saves' | 'Updates';
+type Page = 'Play' | 'Graphics' | 'Controls' | 'Saves' | 'Dependencies' | 'Updates';
+type Dependency = {name:string;ready:boolean;required:boolean;detail:string;action:string};
+let dependencies:Dependency[]|undefined;
 type Slot = { id: string; name: string; files: number; version: number };
 type SaveInfo = { title_id: string; slots: Slot[]; file_count: number; total_bytes: number; profiles: {id:string;available:boolean}[] };
 type SavePreview = { slots: Slot[]; file_count: number; total_bytes:number; profile:string; exported_at_unix:number; fingerprint:string };
@@ -53,6 +55,7 @@ const icons: Record<Page,string> = {
   Play:'<path d="M7 4.5v15l12-7.5z"/>', Graphics:'<rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 22h8m-4-4v4"/>',
   Controls:'<path d="M6 8h12c2 0 3 1.5 4 6l.5 3c.4 2.3-2.6 3.7-4 2l-2-2h-9l-2 2c-1.4 1.7-4.4.3-4-2l.5-3C3 9.5 4 8 6 8zM6 12v5m-2.5-2.5h5m8-1h.1m2 2h.1"/>',
   Saves:'<path d="M5 3h12l4 4v13H3V3zM7 3v7h10V3M7 20v-7h10v7"/>',
+  Dependencies:'<path d="M4 7h16M4 12h16M4 17h16"/><path d="M7 5v4m5 1v4m5 1v4"/>',
   Updates:'<path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>'
 };
 const icon=(p:Page)=>`<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${icons[p]}</svg>`;
@@ -76,6 +79,10 @@ function updatePage(){return `<div class="intro"><div><h1>Updates</h1><p>Manual,
   ${update?`<section class="card"><h2>${update.available?'Update '+esc(update.tag):'Update status'}</h2><p class="muted">${esc(update.message)}</p>${update.notes?`<pre>${esc(update.notes)}</pre>`:''}${update.available?`<button id="install-update" class="primary compact" ${busy||state.running?'disabled':''}>Verify and install engine</button>`:''}</section>`:''}
   <div class="hint">Updates replace only the two verified LMB engine executables, preserving options, game path, saves, shader cache and runtimes. Launcher self-updates are not enabled.</div>`;}
 
+async function refreshDependencies(){dependencies=await invoke<Dependency[]>('check_dependencies');}
+function dependenciesPage(){return `<div class="intro"><div><h1>Dependencies</h1><p>Portable runtimes and optional graphics backends.</p></div><button class="secondary" id="check-dependencies" ${busy?'disabled':''}>Check again</button></div>
+<section class="card">${dependencies?dependencies.map(d=>`<div class="setting"><div><label>${esc(d.name)}</label><small>${esc(d.detail)}${d.ready?'':` · ${esc(d.action)}`}</small></div><span class="status ${d.ready?'good':'warn'}"><i></i>${d.ready?'Present':d.required?'Required':'Optional'}</span></div>`).join(''):'<p class="muted">Check the portable package for required and optional dependencies.</p>'}</section>
+<section class="card"><h2>Intel XeSS repair</h2><p class="muted">Downloads Intel's official SDK 3.0.2, checks its SHA-256 and installs Super Resolution, Frame Generation and XeLL. No game files are downloaded.</p><button id="repair-xess" class="primary compact" ${busy||state.running?'disabled':''}>Verify and install XeSS</button></section><div class="hint">If WebView2 is missing, use Check dependencies.cmd or launcher.cmd before opening this window. Presence checks do not guarantee hardware compatibility.</div>`;}
 const sizeLabel=(n:number)=>`${(n/1024/1024).toFixed(2)} MB`;
 const profileLabel=(id:string)=>id==='default'?'Profile 1':id==='profile-2'?'Profile 2':'Profile 3';
 const locked=()=>busy||state.running||!state.title_id;
@@ -96,14 +103,14 @@ async function importSaves(replace:boolean){if(!savePreview)return;const fingerp
 function show(){
   const dirty=Object.keys(edits).length>0||preferences.profile!==state.preferences.profile||preferences.hud!==state.preferences.hud||preferences.virtual_rebar!==state.preferences.virtual_rebar||preferences.clarity!==state.preferences.clarity||preferences.mandy_streaming!==state.preferences.mandy_streaming||preferences.compact_texture_heaps!==state.preferences.compact_texture_heaps;
   app.innerHTML=`<header class="titlebar" data-tauri-drag-region><div class="brand" data-tauri-drag-region><img src="${mark}" alt=""/><strong>Allan <span>LMB</span></strong></div><div class="title-spacer" data-tauri-drag-region></div><button id="minimize" aria-label="Minimize">−</button><button id="maximize" aria-label="Maximize">□</button><button id="close" aria-label="Close" class="close">×</button></header>
-  <div class="layout"><nav>${(['Play','Graphics','Controls','Saves','Updates'] as Page[]).map(p=>`<button data-tab="${p}" class="nav-item ${tab===p?'active':''}" ${tab===p?'aria-current="page"':''}>${icon(p)}<span>${p}</span></button>`).join('')}<div class="nav-bottom"><span>${esc(state.launcher_version)}</span></div></nav><main><div class="content">${tab==='Play'?playPage():tab==='Updates'?updatePage():tab==='Saves'?savesPage():settingsPage(tab)}</div><footer><div id="message" role="status" class="${error?'error':notice?'success':'muted'}">${esc(error||notice|| (tab==='Saves'?'Saves are changed only after explicit import or restore.':'Settings are stored in the native LMB package.'))}</div>${tab!=='Updates'&&tab!=='Saves'?`<button class="secondary" id="save" ${!dirty||state.running||busy?'disabled':''}>Save settings</button>`:''}</footer></main></div>`;
+  <div class="layout"><nav>${(['Play','Graphics','Controls','Saves','Dependencies','Updates'] as Page[]).map(p=>`<button data-tab="${p}" class="nav-item ${tab===p?'active':''}" ${tab===p?'aria-current="page"':''}>${icon(p)}<span>${p}</span></button>`).join('')}<div class="nav-bottom"><span>${esc(state.launcher_version)}</span></div></nav><main><div class="content">${tab==='Play'?playPage():tab==='Updates'?updatePage():tab==='Saves'?savesPage():tab==='Dependencies'?dependenciesPage():settingsPage(tab)}</div><footer><div id="message" role="status" class="${error?'error':notice?'success':'muted'}">${esc(error||notice|| (tab==='Saves'?'Saves are changed only after explicit import or restore.':'Settings are stored in the native LMB package.'))}</div>${tab!=='Updates'&&tab!=='Saves'&&tab!=='Dependencies'?`<button class="secondary" id="save" ${!dirty||state.running||busy?'disabled':''}>Save settings</button>`:''}</footer></main></div>`;
   bind();
 }
 async function run(task:()=>Promise<void>){if(busy)return;busy=true;error='';notice='';show();try{await task();}catch(e){error=String(e);}finally{busy=false;show();}}
 async function reload(){state=await invoke<Snapshot>('bootstrap');preferences={...state.preferences};edits={};}
 async function save(){await invoke('save_preferences',{preferences,options:edits}); await reload();notice='Settings saved.';}
 function bind(){
-  document.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach(b=>b.onclick=()=>{if(busy)return;tab=b.dataset.tab as Page;error='';notice='';show();if(tab==='Saves'&&!locked())void run(refreshSaves);});
+  document.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach(b=>b.onclick=()=>{if(busy)return;tab=b.dataset.tab as Page;error='';notice='';show();if(tab==='Saves'&&!locked())void run(refreshSaves);if(tab==='Dependencies')void run(refreshDependencies);});
   const edit=(key:string,value:string)=>{if(value===state.options[key])delete edits[key];else edits[key]=value;};
   document.querySelectorAll<HTMLSelectElement>('[data-option]').forEach(el=>el.onchange=()=>{const key=el.dataset.option!;edit(key,el.value);if(key==='frame_generator'||(key==='frame_generation'&&el.value==='off'))edit('xess_fg','off');if(key==='xess_fg'&&el.value!=='off'&&(edits.frame_generation??state.options.frame_generation)==='off')edit('frame_generation','default');show();});
   document.querySelectorAll<HTMLSelectElement>('[data-pref]').forEach(el=>el.onchange=()=>{preferences[el.dataset.pref as 'profile'|'hud']=el.value;show();});
@@ -115,6 +122,8 @@ function bind(){
   on('play-btn',()=>void run(async()=>{await save();await invoke('play');state=await invoke<Snapshot>('bootstrap');notice='LMB launch started.';}));
   document.querySelectorAll<HTMLButtonElement>('[data-action="logs"]').forEach(b=>b.onclick=()=>void run(async()=>{await invoke('open_folder',{folder:'logs'});}));
   on('set-channel',()=>{const repository=state.channel.repository?'':'LadrilloEnBici/Allan-LMB';void run(async()=>{state.channel=await invoke<Channel>('set_channel',{repository});update=undefined;notice=state.channel.repository?'Official update channel enabled.':'Update channel disabled.';});});
+  on('check-dependencies',()=>void run(refreshDependencies));
+  on('repair-xess',()=>{if(window.confirm('Download the official Intel XeSS 3.0.2 SDK (77 MB), verify SHA-256 and replace the XeSS runtime? The previous XeSS folder is retained.'))void run(async()=>{notice=await invoke<string>('repair_xess');await refreshDependencies();});});
   on('check-update',()=>void run(async()=>{update=await invoke<Update>('check_update');}));
   on('refresh-saves',()=>void run(refreshSaves));
   document.querySelectorAll<HTMLInputElement>('[data-slot]').forEach(el=>el.onchange=()=>{const selected=el.dataset.slot==='export'?chosenSlots:importSlots;if(el.checked)selected.add(el.value);else selected.delete(el.value);show();});
