@@ -20,7 +20,8 @@ const NATIVE_SETTINGS: &str = include_str!("../../../packaging/frontier-launcher
 // All values below are accepted by the unmodified v0.6.3 launch.ps1 schema.
 const OPTIONS: &[(&str, &str, &[&str])] = &[
     ("frame_rate", "menu", &["menu", "auto", "unlimited", "30", "40", "60", "72", "90", "120", "144"]),
-    ("resolution", "default", &["default", "monitor", "1280x720", "1600x900", "1920x1080", "2560x1440", "3440x1440", "3840x2160"]),
+    ("resolution", "default", &["default", "monitor", "1280x720", "1664x936", "1920x1080", "2560x1440", "2560x1080", "3440x1440", "3840x1600", "3840x2160", "5120x1440", "5120x2160"]),
+    ("letterbox", "auto", &["auto", "on", "off"]),
     ("borderless", "menu", &["menu", "on", "off"]),
     ("vsync", "default", &["default", "on", "off"]),
     ("no_tearing", "default", &["default", "on", "off"]),
@@ -42,6 +43,9 @@ const OPTIONS: &[(&str, &str, &[&str])] = &[
     ("ds_lightbar", "game", &["game", "off", "red", "amber", "magenta", "white"]),
 ];
 const GAME_OPTIONS: &[(&str, &str, &[&str])] = &[
+    ("hud_placement", "default", &["default", "centered", "screen edges"]),
+    ("hud_scale", "default", &["default", "50%", "75%", "100%", "125%", "150%"]),
+    ("upscaler", "default", &["default", "off", "dlss", "fsr", "dittosr", "xess", "dlss-rr"]),
     ("frame_generator", "default", &["default", "dlss", "fsr", "mvfg", "ditto", "skodar"]),
     ("frame_generation", "default", &["default", "off", "2x", "3x", "4x", "5x", "6x"]),
 ];
@@ -68,7 +72,7 @@ struct Preferences {
 impl Default for Preferences { fn default() -> Self { Self { profile: AUTO_PROFILE.into(), hud: "default".into(), virtual_rebar: false, clarity: false, mandy_streaming: false, compact_texture_heaps: false } } }
 
 #[derive(Deserialize)]
-struct EngineFeatures { schema: String, engine_sha256: [String;2], #[serde(default)] mandy_streaming: bool, #[serde(default)] compact_texture_heaps: bool }
+struct EngineFeatures { schema: String, engine_sha256: [String;2], #[serde(default)] mandy_streaming: bool, #[serde(default)] compact_texture_heaps: bool, #[serde(default)] extended_ultrawide: bool }
 fn engine_features(root: &Path) -> Option<EngineFeatures> {
     let m: EngineFeatures=serde_json::from_str(&fs::read_to_string(root.join("bin/allan-lmb-features.json")).ok()?).ok()?;
     (m.schema=="allan-lmb-engine-v1" && m.engine_sha256.iter().all(|s|s.len()==64&&s.bytes().all(|b|b.is_ascii_hexdigit()))).then_some(m)
@@ -87,10 +91,29 @@ fn verify_experimental_engine(root:&Path) -> Result<()> {
 #[derive(Serialize)]
 struct Snapshot {
     root: String, engine_version: String, launcher_version: String,
-    ready: bool, game_dir: String, game_valid: bool, title_id: Option<String>, preferences: Preferences, experiments_available: bool, mandy_available: bool, compact_heaps_available: bool,
+    ready: bool, game_dir: String, game_valid: bool, title_id: Option<String>, preferences: Preferences, experiments_available: bool, mandy_available: bool, compact_heaps_available: bool, extended_ultrawide: bool,
     options: BTreeMap<String, String>, channel: update::Channel,
     running: bool, stage: String, last_exit: Option<i32>,
 }
+
+fn fg_log_lines(text: &str) -> Vec<String> {
+    let mut lines:Vec<String>=text.lines().filter(|line| {
+        let l=line.to_ascii_lowercase();
+        (l.contains("frame generation")||l.contains("mfg unlocker")) && (l.contains("available")||l.contains("not there")||l.contains("off at the start")||l.contains("generation: on")||l.contains("context made")||l.contains("pictures shown")||l.contains("frames generated")||l.contains("generating")||l.contains("missing")||l.contains("not found")||l.contains("not supported")||l.contains("no camera")||l.contains("no generated picture")||l.contains("rejected"))
+    }).map(|line|line.chars().take(400).collect()).collect();
+    if lines.len()>12 { lines.drain(..lines.len()-12); }
+    lines
+}
+#[tauri::command]
+fn fg_diagnostics(state: State<'_, Launcher>) -> Reply<Vec<String>> { reply((|| {
+    use std::io::{Read,Seek,SeekFrom};
+    let files=["play.log","play-1.log","play-2.log","allan-launcher.log"];
+    let Some((file,meta))=files.iter().filter_map(|name| {let file=state.root.join("logs").join(name);let meta=fs::metadata(&file).ok()?;(meta.is_file()&&meta.len()>0).then_some((file,meta))}).max_by_key(|(_,m)|m.modified().ok()) else {return Ok(vec![])};
+    let mut f=fs::File::open(&file)?;let mut head=Vec::new();(&mut f).take(128*1024).read_to_end(&mut head)?;
+    let mut text=String::from_utf8_lossy(&head).into_owned();
+    if meta.len()>128*1024 {f.seek(SeekFrom::Start(meta.len().saturating_sub(128*1024).max(128*1024)))?;let mut tail=Vec::new();(&mut f).take(128*1024).read_to_end(&mut tail)?;text.push('\n');text.push_str(&String::from_utf8_lossy(&tail));}
+    Ok(fg_log_lines(&text))
+})()) }
 
 fn root_ready(root: &Path) -> bool { root.join("bin/larp.exe").is_file() && root.join("bin/launch.ps1").is_file() }
 fn regular_game(path: &Path) -> bool {
@@ -112,6 +135,9 @@ fn read_options(root: &Path) -> BTreeMap<String, String> {
     let original = parse_ini(&fs::read_to_string(root.join("options.ini")).unwrap_or_default());
     let mut result: BTreeMap<_,_> = OPTIONS.iter().map(|(k, default, _)| (k.to_string(), original.get(*k).cloned().unwrap_or_else(|| default.to_string()))).collect();
     let game = saves::title_dir(root,false).ok().and_then(|p| fs::read_to_string(p.join("settings.ini")).ok()).map(|s|parse_ini(&s)).unwrap_or_default();
+    if result.get("resolution").is_some_and(|v| v == "default") {
+        if let Some(size) = game.get("resolution") { result.insert("resolution".into(), size.clone()); }
+    }
     result.extend(GAME_OPTIONS.iter().map(|(k, default, _)| (k.to_string(),game.get(*k).cloned().unwrap_or_else(||default.to_string()))));
     result
 }
@@ -143,7 +169,7 @@ fn snapshot(state: &Launcher) -> Result<Snapshot> {
     let stage = if running { fs::read_to_string(root.join("logs/allan-launch-progress.txt")).unwrap_or_default().split_whitespace().next().unwrap_or("starting").to_string() } else { String::new() };
     let game_dir = read_game(root);
     let engine_version = fs::read_to_string(root.join("bin/version.json")).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).and_then(|v| v["version"].as_str().map(str::to_owned)).unwrap_or_else(|| "unknown".into());
-    Ok(Snapshot { root: root.display().to_string(), engine_version, launcher_version: env!("CARGO_PKG_VERSION").into(), ready: root_ready(root), game_valid: regular_game(Path::new(&game_dir)), title_id: saves::title_id(root).ok(), game_dir, preferences: read_prefs(root), options: read_options(root), channel: update::load_channel(root)?, experiments_available: engine_features(root).is_some(), mandy_available: engine_features(root).is_some_and(|f| f.mandy_streaming), compact_heaps_available: engine_features(root).is_some_and(|f| f.compact_texture_heaps), running, stage, last_exit: runner.last_exit })
+    Ok(Snapshot { root: root.display().to_string(), engine_version, launcher_version: env!("CARGO_PKG_VERSION").into(), ready: root_ready(root), game_valid: regular_game(Path::new(&game_dir)), title_id: saves::title_id(root).ok(), game_dir, preferences: read_prefs(root), options: read_options(root), channel: update::load_channel(root)?, experiments_available: engine_features(root).is_some(), mandy_available: engine_features(root).is_some_and(|f| f.mandy_streaming), compact_heaps_available: engine_features(root).is_some_and(|f| f.compact_texture_heaps), extended_ultrawide: engine_features(root).is_some_and(|f| f.extended_ultrawide), running, stage, last_exit: runner.last_exit })
 }
 
 #[tauri::command]
@@ -161,16 +187,24 @@ fn save_game_dir(state: State<'_, Launcher>, game_dir: String) -> Reply<()> { re
 fn save_preferences(state: State<'_, Launcher>, preferences: Preferences, options: BTreeMap<String, String>) -> Reply<()> { reply((|| {
     if !PROFILES.contains(&preferences.profile.as_str()) || !["default", "off", "simple", "full"].contains(&preferences.hud.as_str()) { bail!("Unsupported LMB profile or HUD mode") }
     for (k, v) in &options { if !allowed(k, v) { bail!("Unsupported LMB option: {k}={v}") } }
+    if options.get("resolution").is_some_and(|v|matches!(v.as_str(),"2560x1080"|"3840x1600")) { anyhow::ensure!(engine_features(&state.root).is_some_and(|f|f.extended_ultrawide), "This resolution requires the updated ultrawide engine."); }
     let _guard = state.operation.lock().unwrap_or_else(|e| e.into_inner());
     if state.runner.lock().unwrap_or_else(|e| e.into_inner()).running()? { bail!("Close the game before changing launch settings.") }
     let p = state.root.join("options.ini");
     let mut edits = options; edits.insert("updates".into(), "off".into());
-    let game_edits: BTreeMap<_,_> = GAME_OPTIONS.iter().filter_map(|(k,_,_)| edits.remove(*k).map(|v|(k.to_string(),v))).collect();
+    let mut game_edits: BTreeMap<_,_> = GAME_OPTIONS.iter().filter_map(|(k,_,_)| edits.remove(*k).map(|v|(k.to_string(),v))).collect();
+    if let Some(size) = edits.get("resolution").cloned() {
+        if size != "monitor" {
+            game_edits.insert("resolution".into(), size);
+            edits.insert("resolution".into(), "default".into());
+        }
+    }
+    let current = read_options(&state.root);
+    normalize_fg_edits(&current, &mut edits, &mut game_edits);
     if !game_edits.is_empty() || edits.contains_key("xess_fg") {
         let _start = update::StartLock::acquire()?;
         ensure_engine_closed()?;
         if !game_edits.is_empty() { write_game_options(&state.root,&game_edits)?; }
-        if (game_edits.contains_key("frame_generator") || game_edits.get("frame_generation").is_some_and(|v|v=="off")) && !edits.contains_key("xess_fg") { edits.insert("xess_fg".into(),"off".into()); }
         let text = merge_ini(&fs::read_to_string(&p).unwrap_or_default(), &edits);
         write_text(&p,&text)?;
     } else {
@@ -179,6 +213,23 @@ fn save_preferences(state: State<'_, Launcher>, preferences: Preferences, option
     }
     write_text(&state.root.join("allan-lmb-preferences.json"), &serde_json::to_string_pretty(&preferences)?)
 })()) }
+
+fn normalize_fg_edits(current: &BTreeMap<String,String>, edits: &mut BTreeMap<String,String>, game: &mut BTreeMap<String,String>) {
+    let changing_native = game.contains_key("frame_generator") || game.contains_key("frame_generation");
+    if changing_native && !edits.contains_key("xess_fg") { edits.insert("xess_fg".into(),"off".into()); }
+    if !changing_native && !edits.contains_key("xess_fg") { return; }
+    if edits.get("xess_fg").is_some_and(|v| v != "off") {
+        game.insert("frame_generation".into(),"off".into());
+    } else if game.contains_key("frame_generator") && !game.contains_key("frame_generation")
+        && current.get("frame_generation").is_none_or(|v| v=="default" || v=="off") {
+        game.insert("frame_generation".into(),"2x".into());
+    }
+    let backend=game.get("frame_generator").or_else(||current.get("frame_generator"));
+    let factor=game.get("frame_generation").or_else(||current.get("frame_generation"));
+    if matches!(backend.map(String::as_str),Some("fsr"|"ditto")) && factor.is_some_and(|v|matches!(v.as_str(),"3x"|"4x"|"5x"|"6x")) {
+        game.insert("frame_generation".into(),"2x".into());
+    }
+}
 
 fn launch_args(root: &Path, profile: &str) -> Result<Vec<std::ffi::OsString>> {
     if !PROFILES.contains(&profile) { bail!("Unknown LMB launch profile") }
@@ -197,7 +248,7 @@ fn powershell() -> PathBuf { std::env::var_os("WINDIR").map(PathBuf::from).unwra
 
 fn dependency_script(root: &Path, mode: &str) -> Result<String> {
     use std::os::windows::process::CommandExt;
-    anyhow::ensure!(matches!(mode, "CheckJson" | "InstallXeSS"), "Unknown dependency action");
+    anyhow::ensure!(matches!(mode, "CheckJson" | "InstallXeSS" | "InstallMFG"), "Unknown dependency action");
     let script = root.join("bin/dependencies.ps1");
     anyhow::ensure!(script.is_file(), "Dependency checker is missing. Re-extract the portable package.");
     let out = Command::new(powershell()).args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
@@ -222,6 +273,16 @@ async fn repair_xess(app: tauri::AppHandle) -> Reply<String> {
         ensure_engine_closed()?;
         dependency_script(&state.root, "InstallXeSS")
     })())).await.map_err(|e|e.to_string())?
+}
+
+#[tauri::command]
+async fn install_mfg(app:tauri::AppHandle)->Reply<String> {
+    use tauri::Manager;
+    tauri::async_runtime::spawn_blocking(move || reply((|| {
+        let state=app.state::<Launcher>(); let _guard=state.operation.lock().unwrap_or_else(|e|e.into_inner());
+        if state.runner.lock().unwrap_or_else(|e|e.into_inner()).running()? { bail!("Close the game first.") }
+        ensure_engine_closed()?; dependency_script(&state.root,"InstallMFG")
+    })())).await.map_err(|e| e.to_string())?
 }
 
 fn ensure_engine_closed() -> Result<()> {
@@ -333,6 +394,17 @@ fn play(state: State<'_, Launcher>) -> Reply<()> { reply((|| {
     if !root_ready(root) { bail!("Place the launcher beside the LMB package's bin folder.") }
     if !regular_game(Path::new(&read_game(root))) { bail!("Choose the game folder first.") }
     let prefs = read_prefs(root);
+    let opts=read_options(root);
+    // Older Allan launchers could persist two incompatible generators at once.
+    if opts.get("xess_fg").is_some_and(|v|v!="off")
+        && opts.get("frame_generation").is_some_and(|v|v!="off" && v!="default") {
+        bail!("XeSS FG and a native multiplier are both configured. In Graphics, choose XeSS FG Off for MVFG/FSR/DLSS, or reselect the XeSS multiplier to disable native FG. Restart required.");
+    }
+    let extended=engine_features(root).is_some_and(|f|f.extended_ultrawide);
+    if opts.get("resolution").is_some_and(|v|matches!(v.as_str(),"2560x1080"|"3840x1600")) { anyhow::ensure!(extended, "This resolution requires the updated ultrawide engine."); verify_experimental_engine(root)?; }
+    if opts.get("resolution").is_some_and(|v|matches!(v.as_str(),"2560x1080"|"3440x1440"|"3840x1600"|"5120x1440"|"5120x2160")) {
+        anyhow::ensure!(matches!(prefs.profile.as_str(),"Custom (Series X)"|"High End PC"|"PS5 Pro"|"XSX"), "Native ultrawide requires a Series X profile. Select Custom (Series X) in Play; 5120-wide modes use more GPU memory.");
+    }
     if prefs.virtual_rebar || prefs.clarity || prefs.mandy_streaming || prefs.compact_texture_heaps { verify_experimental_engine(root)?; }
     anyhow::ensure!(!prefs.mandy_streaming || engine_features(root).is_some_and(|f| f.mandy_streaming), "Mandy streaming requires its experimental engine pair");
     anyhow::ensure!(!prefs.compact_texture_heaps || engine_features(root).is_some_and(|f| f.compact_texture_heaps), "Compact texture heaps require their experimental engine pair");
@@ -343,6 +415,15 @@ fn play(state: State<'_, Launcher>) -> Reply<()> { reply((|| {
     let log = fs::File::create(root.join("logs/allan-launcher.log"))?;
     let mut command = Command::new(powershell());
     command.args(args).current_dir(root).stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
+    command.env("ALLAN_LMB_EXPLICIT_GRAPHICS","1");
+    command.env("ALLAN_LMB_EXTENDED_ULTRAWIDE", if extended {"1"} else {"0"});
+    // Keep explicitly configured FG choices through a preset application. The native script resolves backend/runtime support.
+    for (key,var) in [("frame_generation","LARP_FRAME_GENERATION"),("frame_generator","LARP_FRAME_GENERATOR")] {
+        if let Some(value)=opts.get(key).filter(|v|v.as_str()!="default") { if allowed(key,value) {command.env(var,value);} }
+    }
+    if let Some(size)=opts.get("resolution").filter(|v|v.as_str()!="default" && v.as_str()!="monitor") {
+        if allowed("resolution",size) { command.env("LARP_RESOLUTION",size); }
+    }
     if prefs.hud != "default" { command.env("LARP_PERF_OVERLAY", match prefs.hud.as_str() { "full" => "medium", "simple" => "mini", _ => "0" }); }
     command.env("ALLAN_LMB_VIRTUAL_REBAR", if prefs.virtual_rebar { "1" } else { "0" });
     command.env("ALLAN_LMB_CLARITY", if prefs.clarity { "1" } else { "0" });
@@ -405,7 +486,7 @@ fn main() {
     let root = std::env::var_os("ALLAN_LMB_ROOT").map(PathBuf::from).or_else(|| std::env::current_exe().ok()?.parent().map(Path::to_owned)).expect("Cannot locate launcher folder");
     tauri::Builder::default().plugin(tauri_plugin_dialog::init())
         .manage(Launcher { root, runner: Mutex::new(Runner::default()), operation: Mutex::new(()) })
-        .invoke_handler(tauri::generate_handler![bootstrap, save_game_dir, save_preferences, reset_defaults, play, open_folder, set_channel, check_update, install_update, install_portable_update, save_info, preview_save, export_save, import_save, capture_profile, restore_profile, check_dependencies, repair_xess])
+        .invoke_handler(tauri::generate_handler![bootstrap, save_game_dir, save_preferences, reset_defaults, play, open_folder, set_channel, check_update, install_update, install_portable_update, save_info, preview_save, export_save, import_save, capture_profile, restore_profile, check_dependencies, repair_xess, install_mfg, fg_diagnostics])
         .run(tauri::generate_context!()).expect("Allan LMB launcher failed to start");
 }
 
@@ -432,7 +513,7 @@ mod tests {
     #[test] fn launcher_defaults_match_the_native_templates() {
         let options = parse_ini(NATIVE_OPTIONS);
         let game = parse_ini(NATIVE_SETTINGS);
-        for &(key, value, choices) in OPTIONS { assert_eq!(options.get(key).map(String::as_str), Some(value), "{key}"); assert!(choices.contains(&value)); }
+        for &(key, value, choices) in OPTIONS { if key != "letterbox" { assert_eq!(options.get(key).map(String::as_str), Some(value), "{key}"); } assert!(choices.contains(&value)); }
         for &(key, value, choices) in GAME_OPTIONS { assert_eq!(game.get(key).map(String::as_str), Some(value), "{key}"); assert!(choices.contains(&value)); }
         assert_eq!(options["updates"], "off");
         let prefs = Preferences::default(); assert!(!prefs.virtual_rebar && !prefs.clarity && !prefs.mandy_streaming && !prefs.compact_texture_heaps && prefs.hud == "default" && prefs.profile == AUTO_PROFILE);
@@ -450,6 +531,19 @@ mod tests {
         fs::write(&path, serde_json::json!({"schema":"allan-lmb-engine-v1","engine_sha256":hashes,"mandy_streaming":true,"compact_texture_heaps":true}).to_string()).unwrap();
         let new = engine_features(tmp.path()).unwrap();
         assert!(new.mandy_streaming && new.compact_texture_heaps);
+    }
+    #[test] fn fg_diagnostics_distinguish_offer_from_activity() {
+        let text="frame generation by MVFG available: 6x\nnoise\nXeSS frame generation: 58 presents a second, 58 pictures shown\nDLSS not found\n";
+        let lines=fg_log_lines(text);assert_eq!(lines.len(),2);assert!(lines[0].contains("available"));assert!(lines[1].contains("58 pictures shown"));
+    }
+    #[test] fn fg_backend_selection_is_exclusive_and_multiplier_valid() {
+        let current=BTreeMap::from([("frame_generation".into(),"off".into()),("frame_generator".into(),"default".into()),("xess_fg".into(),"3".into())]);
+        let mut edits=BTreeMap::new(); let mut game=BTreeMap::from([("frame_generator".into(),"mvfg".into())]); normalize_fg_edits(&current,&mut edits,&mut game);
+        assert_eq!(game["frame_generation"],"2x");assert_eq!(edits["xess_fg"],"off");
+        let mut edits=BTreeMap::new(); let mut game=BTreeMap::from([("frame_generator".into(),"mvfg".into()),("frame_generation".into(),"4x".into())]); normalize_fg_edits(&current,&mut edits,&mut game); assert_eq!(game["frame_generation"],"4x");
+        let mut edits=BTreeMap::new(); let mut game=BTreeMap::from([("frame_generator".into(),"fsr".into()),("frame_generation".into(),"4x".into())]); normalize_fg_edits(&current,&mut edits,&mut game); assert_eq!(game["frame_generation"],"2x");
+        let mut edits=BTreeMap::from([("xess_fg".into(),"2".into())]);let mut game=BTreeMap::new();normalize_fg_edits(&current,&mut edits,&mut game);assert_eq!(game["frame_generation"],"off");
+        assert!(allowed("resolution","5120x1440")&&allowed("resolution","5120x2160")); assert!(!allowed("resolution","1600x900"));
     }
     #[test] fn frame_generation_is_written_to_title_settings() {
         let tmp=tempfile::tempdir().unwrap(); let root=tmp.path(); let game=root.join("game");

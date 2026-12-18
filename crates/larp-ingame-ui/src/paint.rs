@@ -22,7 +22,7 @@ pub const HUD_EXPANDED_H: f32 = 340.0;
 pub const SPARK_MS_RANGE: f32 = 25.0;
 pub const VRAM_AMBER: f32 = 0.85;
 pub const VRAM_CORAL: f32 = 0.93;
-pub const BADGE_LABEL: &str = "Dusk Settings";
+pub const BADGE_LABEL: &str = "Allan Settings";
 pub const MENU_KEYS: &str = "F10";
 pub const MENU_KEYS_WITH_CHORD: &str = "F10 / Start+Select";
 const PAD: f32 = 40.0;
@@ -354,11 +354,11 @@ pub fn row_scroll(focus_y: f32, rows: usize, view_h: f32) -> f32 {
 
 fn header(p: &mut Painter, v: &View, x: f32, right: f32) {
     p.text(
-        "DUSK SETTINGS",
+        "ALLAN SETTINGS",
         x,
         54.0,
         ty::OVERLINE,
-        vd::ACCENT_CYAN,
+        vd::ACCENT_CORAL,
         false,
     );
     p.text("Graphics", x, 88.0, ty::TITLE_L, vd::TEXT_PRIMARY, false);
@@ -391,7 +391,7 @@ fn header(p: &mut Painter, v: &View, x: f32, right: f32) {
         seg.h - 6.0,
     );
     p.rect(knob, vd::SURFACE_HOVER, vd::RADIUS_PILL);
-    p.border(knob, vd::BORDER_STRONG, 1.0, vd::RADIUS_PILL, None);
+    p.border(knob, vd::ACCENT_CORAL, 1.0, vd::RADIUS_PILL, None);
     for (i, label) in labels.iter().enumerate() {
         let active = (i == 1) == (v.mode == ViewMode::Advanced);
         let color = if active {
@@ -1123,6 +1123,7 @@ fn hud(p: &mut Painter, v: &View) {
     let radius = lerp(HUD_COMPACT_H * 0.5, vd::RADIUS_L, morph);
     p.set_opacity(vis);
     p.glass(r, vd::GLASS_TINT_FULL, [radius; 4], vd::SHEEN_MAX);
+    p.border(r, faded(vd::ACCENT_CORAL, 0.65), 1.0, radius, None);
     sheen_line(
         p,
         Rect::new(r.x + radius, r.y, (r.w - radius * 2.0).max(0.0), 1.0),
@@ -1184,7 +1185,7 @@ fn expanded_hud(p: &mut Painter, v: &View, r: Rect, c: &Chips) {
         x,
         r.y + 44.0,
         ty::TITLE_L,
-        vd::TEXT_PRIMARY,
+        vd::ACCENT_CORAL,
         true,
     );
     p.text(

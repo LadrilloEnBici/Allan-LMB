@@ -585,7 +585,12 @@ fn sleep(api: &Api, r: &mut Running) {
 fn set_enabled(api: &Api, r: &mut Running, on: bool) {
     if r.enabled != on {
         // SAFETY: a live context.
-        unsafe { (api.set_enabled)(r.fg, u32::from(on)) };
+        let code=unsafe { (api.set_enabled)(r.fg, u32::from(on)) };
+        if code < 0 {
+            static SAID: AtomicBool = AtomicBool::new(false);
+            if !SAID.swap(true, Relaxed) { tracing::warn!(code, requested=on, "XeSS frame generation: SetEnabled rejected the change"); }
+            return;
+        }
         r.enabled = on;
         if !on {
             r.meter.pauses += 1;
@@ -615,10 +620,15 @@ pub(crate) fn after_present() {
     let Some(api) = api() else { return };
     let mut status = PresentStatus::default();
     // SAFETY: live contexts and room for the answer.
-    unsafe {
+    let code=unsafe {
         (api.xell_marker)(r.xell, r.id, XELL_PRESENT_END);
-        (api.last_status)(r.fg, &mut status);
+        (api.last_status)(r.fg, &mut status)
+    };
+    if code < 0 || (r.enabled && status.frames_presented <= 1) {
+        static SAID: AtomicU32 = AtomicU32::new(0);
+        if SAID.fetch_add(1, Relaxed)<5 { tracing::warn!(code, sdk_enabled=status.is_frame_gen_enabled, result=status.frame_gen_result, shown=status.frames_presented, tagged=r.tagged, "XeSS frame generation: no generated picture reported by SDK"); }
     }
+    if status.frames_presented <= 1 { SHOWN_EACH.store(0, Relaxed); }
     r.id = r.id.wrapping_add(1);
     r.meter.presented(status.frames_presented);
     // The next frame starts here on the presenting thread: XeLL's wait for it.

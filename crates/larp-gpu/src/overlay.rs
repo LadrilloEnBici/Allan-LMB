@@ -298,19 +298,19 @@ impl Look {
 const BACKGROUND: [u8; 3] = [19, 14, 30];
 const BORDER: [u8; 3] = [90, 76, 115];
 const TITLE_BAND: [u8; 3] = [36, 27, 54];
-const SELECTED_BAND: [u8; 3] = [47, 60, 88];
+const SELECTED_BAND: [u8; 3] = [92, 28, 33]; // Allan coral container
 const RULE: [u8; 3] = [49, 38, 71];
 const MARK: [u8; 3] = [245, 239, 251];
 
 fn tone(tone: Tone) -> [u8; 3] {
     match tone {
-        Tone::Heading => [245, 239, 251],
+        Tone::Heading => [255, 110, 102], // Allan coral
         Tone::Text => [198, 186, 217],
         Tone::Dim => [150, 137, 173],
         Tone::Value => [95, 208, 245],
-        Tone::Fixed => [194, 164, 110],
-        Tone::Now => [126, 166, 141],
-        Tone::Later => [194, 164, 110],
+        Tone::Fixed => [255, 193, 94],
+        Tone::Now => [78, 230, 171], // Allan mint
+        Tone::Later => [255, 193, 94],
         Tone::Rgb(colour) => colour,
     }
 }

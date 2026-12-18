@@ -621,7 +621,7 @@ function Apply-LaunchProfileOptions(
         if ($tmplDefaults.ContainsKey($gk)) { $profGame[$gk] = $tmplDefaults[$gk] }
     }
     $requestedResolution = $Opt['resolution']
-    if ($FromIni.Contains('resolution') -and $requestedResolution -eq 'monitor') { [void]$userKept.Add('resolution') }
+    if ($FromIni.Contains('resolution') -and ($requestedResolution -eq 'monitor' -or ($env:ALLAN_LMB_EXPLICIT_GRAPHICS -eq '1' -and $requestedResolution -match '^\d+x\d+$'))) { [void]$userKept.Add('resolution') }
     foreach ($ok in $presetLauncherKeys) {
         if ($userKept.Contains($ok)) { continue }
         if ($Opt.ContainsKey($ok) -and $Spec.Contains($ok)) { $Opt[$ok] = $Spec[$ok][0] }
@@ -867,6 +867,8 @@ $xess = $opt['xess_fg'] -ne 'off' -and (Get-Xess)
 
 # The output size. "monitor": the primary monitor's own size, in real pixels (not scaled by Windows' text size).
 $resolution = $opt['resolution']
+if ($env:ALLAN_LMB_EXPLICIT_GRAPHICS -eq '1' -and $env:LARP_RESOLUTION -match '^\d+x\d+$') { $resolution = $env:LARP_RESOLUTION }
+$allanExplicitSize = $env:ALLAN_LMB_EXPLICIT_GRAPHICS -eq '1' -and $resolution -ne 'default'
 if ($resolution -eq 'monitor' -and $onLinux) {
     # linux/run.sh measures the screen (xrandr / wlr-randr) into LARP_LINUX_SCREEN.
     $resolution = if ($env:LARP_LINUX_SCREEN -match '^\d+x\d+$') { $env:LARP_LINUX_SCREEN } else { 'default' }
@@ -889,12 +891,22 @@ if ($resolution -eq 'monitor' -and $onLinux) {
 # The title's own sizes; any other (ultrawide, 16:10) is listed in place of one of its modes, as a Series X only.
 $listed = @('3840x2160', '2560x1440', '1920x1080', '1664x936', '1280x720')
 if ($resolution -in $listed) {
+    if ($allanExplicitSize) {
+        Write-Host "resolution: $resolution (explicit Allan launcher override)"
+    } else {
     try { Seed-GameSettings $gameIniPath ([ordered]@{ resolution = $resolution }) -ReplaceDefaultKeys @('resolution') }
     catch { Write-Verbose "Could not seed resolution ($($_.Exception.Message))" }
     $opt['resolution'] = 'default'
     $resolution = 'default'
+    }
 } elseif ($resolution -ne 'default') {
+    $nativeWide = @('3440x1440', '5120x1440', '5120x2160')
+    if ($env:ALLAN_LMB_EXTENDED_ULTRAWIDE -eq '1') { $nativeWide += @('2560x1080', '3840x1600') }
+    if ($allanExplicitSize -and $resolution -notin $nativeWide) {
+        throw "Unsupported native output $resolution. Select a supported resolution in Allan Graphics."
+    }
     if ($SeriesS) {
+        if ($allanExplicitSize) { throw "Native ultrawide $resolution requires a Series X profile. Select Custom (Series X) in Allan Play." }
         Write-Host "resolution: $resolution needs the Xbox Series X (series-x.cmd); this run keeps the game's setting"
         $resolution = 'default'
     } else {
@@ -995,7 +1007,7 @@ if ($Build -eq 'diag') {
 $presetCacheDir = [string]$env:LARP_CACHE_DIR
 $coresFromShell = $env:LARP_CORES
 Get-ChildItem env:LARP_* | Where-Object {
-    $_.Name -notin $runtimeDefaults.Keys -and $_.Name -notin @(
+    $_.Name -notin $runtimeDefaults.Keys -and -not ($env:ALLAN_LMB_EXPLICIT_GRAPHICS -eq '1' -and $_.Name -eq 'LARP_FRAME_GENERATION') -and $_.Name -notin @(
         'LARP_HDR_VIGNETTE', 'LARP_CONTROLS', 'LARP_OWNED', 'LARP_FRAME_PACING', 'LARP_FRAME_PACING_FPS', 'LARP_FRAME_CAP', 'LARP_CORES',
         'LARP_MIXED_INPUT', 'LARP_DOF', 'LARP_SKIP_PIPELINES', 'LARP_RECOMP', 'LARP_TTAS_SPINFIX', 'LARP_TEXTURE_BIAS', 'LARP_HDR_SHOTS', 'LARP_HDR',
         'LARP_HDR_AUTO', 'LARP_HDR_PAPER_WHITE', 'LARP_HDR_MAX_NITS', 'LARP_HDR_TONEMAP',
@@ -1177,6 +1189,7 @@ function Set-DisplayAndInputEnvironment($Options) {
     if ($Options['kbm_controls'] -eq 'on' -and -not $env:LARP_CONTROLS) { $env:LARP_CONTROLS = 'mnk' }
     # Leave LARP_MIXED_INPUT unset at default ('on') so the F10 Mixed input toggle stays mutable and persists.
     if ($Options['mixed_input'] -eq 'off' -and -not $env:LARP_MIXED_INPUT) { $env:LARP_MIXED_INPUT = '0' }
+    if ($Options['letterbox'] -in 'on', 'off') { $env:LARP_NO_LETTERBOX = $Options['letterbox'] }
     if ($Options['vsync'] -eq 'on') { $env:LARP_VSYNC = '1' }
     elseif ($Options['vsync'] -eq 'off') { $env:LARP_VSYNC = '0' }
     if ($Options['no_tearing'] -eq 'on') { $env:LARP_NO_TEARING = '1' }
@@ -1351,6 +1364,11 @@ function Set-FrameGenerationEnvironment($Options, [string]$SettingsPath, [string
     $fg = Get-GameFrameGenSettings $SettingsPath
     $multiplier = if ($env:LARP_FRAME_GENERATION) { $env:LARP_FRAME_GENERATION } else { $fg.FrameGeneration }
     $menuMfg = Get-MenuMfgUnlocker $SettingsPath
+    $chosenGenerator = if ($env:LARP_FRAME_GENERATOR) { $env:LARP_FRAME_GENERATOR } else { $fg.FrameGenerator }
+    if ($env:ALLAN_LMB_EXPLICIT_GRAPHICS -eq '1' -and -not $EnvironmentOverrides.Contains('LARP_MFG_UNLOCKER') -and -not $EnvironmentOverrides.Contains('LARP_MFG_UNLOCKER_DLL') -and ($chosenGenerator -in 'fsr','mvfg','ditto' -or $XessOn)) {
+        $env:LARP_MFG_UNLOCKER = '0'
+        Write-Host 'MFG Unlocker: disabled for a non-DLSS frame generator.'
+    }
     if ($Options['mfg_unlocker'] -eq 'auto' -and -not $env:LARP_MFG_UNLOCKER -and
         -not $EnvironmentOverrides.Contains('LARP_MFG_UNLOCKER') -and -not $menuMfg -and
         ([string]$multiplier).Trim() -match '^[3-6]x$' -and $GpuName -match 'GeForce RTX\s+40\d\d') {
@@ -1364,13 +1382,19 @@ function Set-FrameGenerationEnvironment($Options, [string]$SettingsPath, [string
         if ($mfgConflict) { Write-Warning $mfgConflict -WarningAction Continue }
     }
     if (-not $env:LARP_FRAME_GENERATOR -and -not $EnvironmentOverrides.Contains('LARP_FRAME_GENERATOR')) {
-        $mfgUnlocked = $mfgRequested -or
+        # A requested but missing external DLL does not unlock RTX 20/30.
+        $externalAvailable = if ($env:ALLAN_LMB_EXPLICIT_GRAPHICS -eq '1') { $mfgRequested -and [bool](Find-MfgUnlockerDll $BinDir $env:LARP_MFG_UNLOCKER_DLL) } else { $mfgRequested }
+        $mfgUnlocked = $externalAvailable -or
             ($Options['dlss_unlocked'] -ne 'off' -and (Test-Path -LiteralPath (Join-Path $BinDir 'dlss-unlocked') -PathType Container))
         $guarded = Resolve-FrameGeneratorGuard $GpuName $multiplier $fg.FrameGenerator '' $mfgUnlocked
         if ($guarded) {
             $env:LARP_FRAME_GENERATOR = $guarded
             Write-Host "Frame generation guard: $GpuName at $multiplier -> LARP_FRAME_GENERATOR=$guarded"
         }
+    }
+    if ($env:ALLAN_LMB_EXPLICIT_GRAPHICS -eq '1' -and $XessOn -and -not $EnvironmentOverrides.Contains('LARP_XESS_FG') -and $GpuName -match 'NVIDIA|AMD|Radeon' -and $env:LARP_XESS_FG -in '3', '4') {
+        Write-Warning "XeSS FG: $GpuName supports at most 2x; using 2x."
+        $env:LARP_XESS_FG = '2'
     }
     $warpOn = ([string]$env:LARP_FRAME_WARP).Trim() -in @('1', 'on', 'true', 'native', 'ngx')
     if ($warpOn -and $XessOn -and -not $EnvironmentOverrides.Contains('LARP_XESS_FG')) {
@@ -1387,6 +1411,8 @@ function Set-FrameGenerationEnvironment($Options, [string]$SettingsPath, [string
         if ($mfgRequested -and (Test-Streamline $BinDir $env:LARP_STREAMLINE_DIR $env:LARP_DLSS_PATH)) {
             $env:LARP_FG_BACKEND = 'native'
         }
+    } elseif ($env:ALLAN_LMB_EXPLICIT_GRAPHICS -eq '1' -and $generator -in 'fsr', 'mvfg', 'ditto') {
+        $env:LARP_FG_BACKEND = 'native'
     } elseif ($Options['streamline'] -ne 'off' -and -not $XessOn) {
         $env:LARP_FG_BACKEND = 'streamline'
     }

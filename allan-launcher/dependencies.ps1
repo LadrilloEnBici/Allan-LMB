@@ -1,10 +1,12 @@
 # Windows PowerShell 5.1 compatible. Only the portable package is modified by XeSS repair.
-param([ValidateSet('Check','CheckJson','InstallXeSS','Setup','Launch')][string]$Mode = 'Check')
+param([ValidateSet('Check','CheckJson','InstallXeSS','InstallMFG','Setup','Launch')][string]$Mode = 'Check')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot # packaged at bin/dependencies.ps1
 $bin = Join-Path $root 'bin'
 $sdkUrl = 'https://github.com/intel/xess/releases/download/v3.0.2/XeSS_SDK_3.0.2.zip'
 $sdkSha = '88B8A373F30E33F3558A77A93E634F11B8132FC3047EA1A8EDEEAD32B8471990'
+$mfgUrl = 'https://github.com/dashdogy/MFG-Unlocker/releases/download/v1.7.3/MFGUnlocker-v1.7.3.zip'
+$mfgSha = '004A22747FD00AA0EA906B5D9A6F2F7EF35578631B7F3849DA73CBA811CD1222'
 $xessFiles = [ordered]@{'bin/libxess.dll'='libxess.dll';'bin/libxess_fg.dll'='libxess_fg.dll';'bin/libxell.dll'='libxell.dll';'LICENSE.txt'='LICENSE-XeSS.txt';'third-party-programs.txt'='third-party-programs.txt'}
 
 function Get-WebViewVersion {
@@ -30,6 +32,7 @@ function Get-Report {
         (New-Row 'NVIDIA Streamline / Reflex' @('bin/streamline/sl.interposer.dll','bin/streamline/sl.common.dll','bin/streamline/sl.dlss.dll','bin/streamline/sl.dlss_g.dll','bin/streamline/sl.reflex.dll','bin/streamline/sl.pcl.dll','bin/streamline/nvngx_dlss.dll','bin/streamline/nvngx_dlssg.dll') $false 'Re-extract the verified portable release.'),
         (New-Row 'AMD FSR / Frame Generation' @('bin/fsr/amd_fidelityfx_loader_dx12.dll','bin/fsr/amd_fidelityfx_upscaler_dx12.dll','bin/fsr/amd_fidelityfx_framegeneration_dx12.dll') $false 'Re-extract the verified portable release.'),
         (New-Row 'Intel XeSS / XeFG / XeLL' @($xessFiles.Values | ForEach-Object { 'bin/xess/'+$_ }) $false 'Repair with the pinned official Intel SDK.'),
+        (New-Row 'External MFG Unlocker (experimental)' @('bin/mfg/MFGUnlocker.dll') $false 'Optional. Install verified dashdogy v1.7.3; enable MFG only for an explicit test.') ,
         (New-Row 'DittoSR (optional external)' @('bin/dittosr/amd_fidelityfx_dx12.dll') $false 'Not bundled; only needed for the optional DittoSR backend.')
     )
     $wv = Get-WebViewVersion
@@ -96,6 +99,36 @@ function Install-Xess {
     }
 }
 
+function Install-Mfg {
+    if (Get-Process -Name 'larp','larp-znver5','larp-alderlake','larp-diag','larp-bench' -ErrorAction SilentlyContinue) { throw 'Close the game first.' }
+    $lock = New-Object System.Threading.Mutex($false,'Local\larp-start')
+    $held=$false; $stage=$null
+    try {
+        try { $held=$lock.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $held=$true }
+        if(!$held){throw 'Close the game first.'}
+        Assert-SafeDirectory $root; Assert-SafeDirectory $bin
+        $dest=Join-Path $bin 'mfg'; Assert-SafeDirectory $dest
+        if(!(Test-Path -LiteralPath $dest)){New-Item -ItemType Directory -Path $dest|Out-Null}
+        $stage=Join-Path $bin ('.mfg-repair-'+[guid]::NewGuid().ToString('N')); New-Item -ItemType Directory -Path $stage|Out-Null
+        $zip=Join-Path $stage 'mfg.zip'; Download-Official $mfgUrl $zip 180
+        if((Get-FileHash -LiteralPath $zip).Hash -ne $mfgSha){throw 'Official MFG archive hash mismatch; nothing installed.'}
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $archive=[IO.Compression.ZipFile]::OpenRead($zip)
+        try {
+            $entry=@($archive.Entries|Where-Object {$_.FullName -ceq 'MFGUnlocker.dll'})
+            if($entry.Count -ne 1 -or $entry[0].Length -ne 15880704){throw 'Unexpected release payload'}
+            $payload=Join-Path $stage 'MFGUnlocker.dll'; [IO.Compression.ZipFileExtensions]::ExtractToFile($entry[0],$payload,$false)
+        } finally {$archive.Dispose()}
+        $dll=Join-Path $dest 'MFGUnlocker.dll'; $backup=$null
+        if(Test-Path -LiteralPath $dll){$file=Get-Item -LiteralPath $dll -Force;if($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Unsafe existing MFG DLL'};$backup=Join-Path $dest ('MFGUnlocker-backup-'+[guid]::NewGuid().ToString('N')+'.bak');Move-Item -LiteralPath $dll -Destination $backup}
+        try {Move-Item -LiteralPath $payload -Destination $dll} catch {if($backup -and !(Test-Path -LiteralPath $dll)){Move-Item -LiteralPath $backup -Destination $dll};throw}
+        Write-Output 'Verified MFG Unlocker v1.7.3 installed. Not enabled automatically. Select MFG Unlocker On and DLSS 3x/4x for an experimental test. Upstream: dashdogy/MFG-Unlocker.'
+    } finally {
+        if($stage -and (Test-Path -LiteralPath $stage)){$resolved=(Resolve-Path -LiteralPath $stage).Path;if((Split-Path -Parent $resolved) -eq (Resolve-Path -LiteralPath $bin).Path -and (Split-Path -Leaf $resolved) -like '.mfg-repair-*'){Remove-Item -LiteralPath $resolved -Recurse -Force}}
+        if($held){$lock.ReleaseMutex()};$lock.Dispose()
+    }
+}
+
 function Install-WebView {
     # Evergreen installer is maintained by Microsoft; verify its signature before execution.
     $tmp = Join-Path ([IO.Path]::GetTempPath()) ('Allan-WebView2-'+[guid]::NewGuid().ToString('N')+'.exe')
@@ -110,6 +143,7 @@ function Install-WebView {
 
 try {
     if($Mode -eq 'InstallXeSS'){Install-Xess; exit 0}
+    if($Mode -eq 'InstallMFG'){Install-Mfg; exit 0}
     $report=@(Get-Report)
     if($Mode -eq 'CheckJson'){ConvertTo-Json -InputObject $report -Depth 4 -Compress;exit 0}
     if($Mode -ne 'Launch'){$report | Format-Table name,ready,required,detail -AutoSize | Out-Host}
