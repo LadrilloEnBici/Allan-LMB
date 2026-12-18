@@ -1,0 +1,124 @@
+[meta]
+schema_version = 1
+profile = "auto"
+console = "series-x"
+game_dir = ""
+setup_done = false
+cache_dir = ""
+shader_replace_version = ""
+cache_epoch = "v070-a"
+shader_hash = "362ce702d76aa6ec982d36613142b8b4407a7c4ec8664862962a4433d9e360c3"
+last_version = "0.7.0-hotfix2"
+
+[display]
+monitor = "primary"
+resolution = "match_monitor"
+window_mode = "borderless"
+frame_pacing = "manual"
+vsync_before_auto = false
+frame_rate = 0
+vsync = false
+no_tearing = false
+hdr = false
+hdr_auto = true
+hdr_tonemap = "renodrt"
+hdr_peak_nits = 1000
+hdr_paper_white = 200
+background_fps = 30
+stretch = false
+
+[graphics]
+upscaler = "dlss-rr"
+upscaler_mode = "balanced"
+rr_mode = "default"
+dlss_preset = "default"
+sharpen_mode = "nis"
+frame_generator = "dlss"
+frame_generation = "off"
+streamline = "auto"
+mfg_unlocker = "auto"
+xess_fg = "auto"
+reflex = "on"
+frame_warp = "off"
+frame_warp_with_fg = false
+dlss_nr = false
+dlss_nr_build = "auto"
+dlss_nr_intensity = 100
+dlss_nr_structure = 50
+dlss_nr_tone = 50
+dlss_nr_skin = 50
+rt_ultra = "off"
+rt_gi_ultra = false
+depth_of_field = true
+vignette = true
+heatwave = true
+view_distance = "1.00"
+movies = "intro"
+tree_tessellation_enabled = false
+hair_tile_shadows = true
+rr_rt_blend = "off"
+aniso_16 = true
+weather_fix = true
+ui_half = "default"
+low_memory = "auto"
+prewarm_tier = "full"
+vram_limit = "off"
+shader_replace = "auto"
+stream_budget = 0
+card_budget = 0
+
+[graphics.game]
+
+[controls]
+kbm_enabled = true
+keyboard_driving = false
+mixed_input = true
+prompts = "auto"
+preset = "default"
+sensitivity = 1.00
+invert_y = false
+native_aim = true
+menu_mouse = true
+first_person = false
+pad_first_person = "off"
+ds_haptics = true
+ds_haptics_gain = 0
+ds_triggers = true
+ds_trigger_strength = 100
+ds_trigger_rumble = true
+ds_speaker = true
+ds_speaker_gain = 0
+ds_police_radio = true
+ds_lightbar = true
+ds_touchpad_map = true
+
+[controls.bindings]
+
+[addons]
+ultimate_edition = false
+vice_city_pack = false
+extra_ids = []
+
+[ui]
+overlay_style = "quick"
+perf_overlay = "off"
+hud_specs = false
+pad_chord = true
+panel_corner = "top-right"
+panel_opacity = 75
+panel_scale = 100
+panel_color = "graphite"
+advisor = true
+reduce_motion = false
+check_updates = false
+
+[overrides]
+# IN CASE YOU'RE EXPERIENCING FLICKER WITH RR, UNCOMMENT THIS:
+# LARP_TEXTURE_BIAS = "nvidia"
+# Helpful optional overrides (uncomment as needed):
+# LARP_DLSS_RR_PRESET = "d"       # try "d" or "e" if default RR model shimmers
+# LARP_RR_HIT_DISTANCE = "0"      # disables reflection hit-distance guide for RR
+# LARP_DLSS_JITTER_32 = "0"       # disables 32-phase jitter if distant lights shimmer
+# LARP_OVERLAY_LEGACY = "1"       # classic compact FPS counter (or press Shift+F9 in-game)
+# LARP_PREWARM_TIER = "fast"      # faster boot once cache is warm
+
