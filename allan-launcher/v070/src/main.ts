@@ -74,10 +74,14 @@ const groups: [string, [string, string, string, string[]][]][] = [
     ],
   ],
   [
-    'Upscaling & Frame Gen',
+    'Upscaling, RT & Frame Gen',
     [
-      ['graphics.upscaler', 'Upscaler', 'DLSS is recommended on RTX. XeSS uses bin/xess/libxess.dll.', ['dlss', 'dlss-rr', 'fsr', 'xess', 'off']],
+      ['graphics.upscaler', 'Upscaler / RT+RR', 'Use dlss for standard RT, or dlss-rr for RT + Ray Reconstruction. XeSS uses bin/xess/libxess.dll.', ['dlss', 'dlss-rr', 'fsr', 'xess', 'off']],
       ['graphics.upscaler_mode', 'Render scale', 'Native is sharpest (DLAA); Quality/Balanced lower GPU load.', ['native', 'quality', 'balanced', 'performance']],
+      ['overrides.LARP_DLSS_RR_PRESET', 'RR Preset (DLSS-RR)', 'Preset E is the stable CNN model (best for RTX 20/30 & less shimmer). Active when Upscaler = dlss-rr.', ['default', 'e', 'd', 'f']],
+      ['graphics.rr_mode', 'RR render scale', 'Default follows Render scale. Active when Upscaler = dlss-rr.', ['default', 'native', 'quality', 'balanced', 'performance']],
+      ['graphics.rt_ultra', 'RT quality tier', 'Off keeps retail Series S/X RT. Crisp/Max boost RT detail (heavier on 8 GB).', ['off', 'crisp', 'max', 'auto']],
+      ['graphics.rt_gi_ultra', 'RT GI Ultra', 'Extra ray-traced global illumination bounces (recommended for 12+ GB VRAM).', ['false', 'true']],
       ['graphics.sharpen_mode', 'Sharpening', 'Off keeps thin power lines clean; CAS/NIS add post sharpening.', ['off', 'cas', 'nis']],
       ['graphics.frame_generator', 'Frame generator', 'MVFG uses the native LMB presenter; FSR supports 2x.', ['dlss', 'fsr', 'mvfg', 'ditto']],
       ['graphics.frame_generation', 'Multiplier', 'MVFG and DLSS+MFG Unlocker support 2x–6x. FSR is 2x only.', ['off', '2x', '3x', '4x', '5x', '6x']],
@@ -381,6 +385,7 @@ function playPage() {
 
 function settingsPage() {
   const list = tab === 'Controls' ? controls : groups;
+  const rrActive = opt('graphics.upscaler') === 'dlss-rr';
   const cards = list
     .map(
       ([title, rows]) => `
@@ -388,8 +393,9 @@ function settingsPage() {
         <div class="panel-head"><div class="panel-tab">${esc(title)}</div></div>
         <div class="panel-pad">
           ${rows
+            .filter(([k]) => rrActive || (k !== 'overrides.LARP_DLSS_RR_PRESET' && k !== 'graphics.rr_mode'))
             .map(([k, l, h, vs]) => {
-              const v = opt(k);
+              const v = opt(k) || (k === 'overrides.LARP_DLSS_RR_PRESET' ? 'default' : '');
               const vals = [...new Set([v, ...vs])].filter((x) => x !== '');
               return `<div class="setting">
                 <div><label>${esc(l)}</label><small>${esc(h)}</small></div>
@@ -536,7 +542,7 @@ function show() {
             )
             .join('')}
         </nav>
-        <div class="rail-bottom"><span class="rail-ver">0.2.3</span></div>
+        <div class="rail-bottom"><span class="rail-ver">0.2.4</span></div>
       </aside>
 
       <div class="workspace">
@@ -640,13 +646,14 @@ function show() {
     Object.entries({
       'display.resolution': 'match_monitor',
       'display.frame_rate': '30',
-      'graphics.upscaler': 'dlss',
+      'graphics.upscaler': 'dlss-rr',
       'graphics.upscaler_mode': 'balanced',
+      'overrides.LARP_DLSS_RR_PRESET': 'e',
       'graphics.sharpen_mode': 'off',
       'graphics.frame_generator': 'dlss',
       'graphics.frame_generation': '2x',
       'graphics.reflex': 'on',
-      'graphics.vram_limit': '80',
+      'graphics.vram_limit': '90',
       'graphics.depth_of_field': 'false',
       'graphics.vignette': 'false',
       'graphics.aniso_16': 'true',

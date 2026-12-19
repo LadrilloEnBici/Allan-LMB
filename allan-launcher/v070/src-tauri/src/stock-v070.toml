@@ -69,6 +69,8 @@ card_budget = 0
 
 [graphics.game]
 vrs_enabled = "off"
+pom_quality = "medium"
+shadow_soft_shadows = "high"
 sharpen_intensity = "0"
 upscaler_sharpening = "0.15"
 manual_mip_bias = "0"
@@ -120,10 +122,27 @@ check_updates = false
 [overrides]
 LARP_TEXTURE_BIAS = "0"
 LARP_DSTORAGE_LOW_IO_PRIO = "0"
-# IN CASE YOU'RE EXPERIENCING FLICKER WITH RR, CHANGE ABOVE TO "nvidia":
+LARP_DLSS_RR_PRESET = "e"
+LARP_RR_DENOISER = "light"
+LARP_DEEP_BARRIERS = "1"
+LARP_COPY_BATCH_BARRIERS = "1"
+LARP_SMART_SPLIT = "1"
+LARP_FIX_BOUND_SPLIT_RENDER_RES = "1"
+LARP_PRECISE_COPY_WAIT = "1"
+LARP_ECL_COALESCE = "1"
+LARP_SUBMIT_POST_OFFLOAD = "1"
+LARP_STORE_PROVENANCE = "1"
+LARP_SENDPREP = "1"
+LARP_NATIVE_FENCE_WAIT = "1"
+LARP_OPT_FENCE_WAIT = "1"
+LARP_INLINE_GFX_PIECES = "1"
+LARP_WHOLE_ATOMIC = "1"
+LARP_HEAP_PASS_CLAIM = "1"
+LARP_SHADOW_FAST_LOOKUP = "1"
+LARP_ASYNC_METER = "1"
+# IN CASE YOU'RE EXPERIENCING FLICKER WITH RR, CHANGE LARP_TEXTURE_BIAS ABOVE TO "nvidia":
 # LARP_TEXTURE_BIAS = "nvidia"
 # Helpful optional overrides (uncomment as needed):
-# LARP_DLSS_RR_PRESET = "d"       # try "d" or "e" if default RR model shimmers
 # LARP_RR_HIT_DISTANCE = "0"      # disables reflection hit-distance guide for RR
 # LARP_DLSS_JITTER_32 = "0"       # disables 32-phase jitter if distant lights shimmer
 # LARP_OVERLAY_LEGACY = "1"       # classic compact FPS counter (or press Shift+F9 in-game)

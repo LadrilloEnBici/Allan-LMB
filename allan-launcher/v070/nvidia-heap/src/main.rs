@@ -128,14 +128,30 @@ fn main() -> ExitCode {
         Mode::Check => true,
         Mode::Set(mb) => {
             let mb_str = mb.to_string();
-            println!("\nAplicando {mb} MiB (larp.exe + larp-znver5.exe)...");
-            match run_nv_profile(&larp, &["--mb", &mb_str, "--exe", "larp-znver5.exe"]) {
+            println!(
+                "\nAplicando {mb} MiB + Prefer Maximum Performance + DXCache ilimitado (larp.exe + larp-znver5.exe)..."
+            );
+            match run_nv_profile(
+                &larp,
+                &[
+                    "--mb",
+                    &mb_str,
+                    "--exe",
+                    "larp-znver5.exe",
+                    "--set",
+                    "0x1057EB71=0x1",
+                    "--set",
+                    "0x00AC8497=0xFFFFFFFF",
+                ],
+            ) {
                 Ok((success, msg)) => {
                     if !msg.is_empty() {
                         println!("{msg}");
                     }
                     if success {
-                        println!("\nOK: perfil NVIDIA actualizado a {mb} MiB.");
+                        println!(
+                            "\nOK: perfil NVIDIA actualizado ({mb} MiB heap + Max Performance + DXCache ilimitado)."
+                        );
                     } else {
                         eprintln!("\nError al aplicar el perfil NVIDIA (requiere GPU NVIDIA y permisos de Administrador).");
                     }

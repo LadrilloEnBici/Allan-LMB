@@ -33,7 +33,11 @@ const FIELDS:&[(&str,&[&str])]=&[
 ("graphics.xess_fg",&["auto","on","off"]),
 ("graphics.upscaler",&["dlss","dlss-rr","fsr","xess","off"]),
 ("graphics.upscaler_mode",&["native","quality","balanced","performance"]),
+("graphics.rr_mode",&["default","native","quality","balanced","performance"]),
+("graphics.rt_ultra",&["off","crisp","max","auto"]),
+("graphics.rt_gi_ultra",&["true","false"]),
 ("graphics.sharpen_mode",&["off","cas","nis"]),
+("overrides.LARP_DLSS_RR_PRESET",&["default","d","e","f"]),
 ("graphics.reflex",&["off","on","boost"]),
 ("display.resolution",&["match_monitor","1280x720","1664x936","1920x1080","2560x1080","2560x1440","3440x1440","3840x1600","3840x2160","5120x1440"]),
 ("display.frame_rate",&["0","30","40","60","120"]),
@@ -73,6 +77,11 @@ fn apply(doc:&mut DocumentMut, edits:&BTreeMap<String,String>)->Result<()>{
     for (key,v) in edits{
         ensure!(FIELDS.iter().any(|(k,vs)|*k==key&&vs.contains(&v.as_str())),"Unsupported native option: {key}={v}");
         let (s,k)=key.split_once('.').unwrap();
+        if s=="overrides"{
+            let tbl=doc.entry("overrides").or_insert_with(||Value::Table(toml::Table::new())).as_table_mut().context("Invalid overrides table")?;
+            if v=="default"{tbl.remove(k);}else{tbl.insert(k.to_owned(),Value::String(v.clone()));}
+            continue;
+        }
         let old=doc.get(s).and_then(|t|t.get(k)).context(format!("Missing native setting: {key}"))?;
         let new=if old.is_integer(){Value::Integer(v.parse::<i64>()?)}else if old.is_bool(){Value::Boolean(v.parse::<bool>()?)}else if old.is_str(){Value::String(v.clone())}else{bail!("Unknown native field type: {key}")};
         *doc.get_mut(s).and_then(Value::as_table_mut).and_then(|t|t.get_mut(k)).context("Missing native field")?=new;
@@ -85,24 +94,53 @@ fn apply(doc:&mut DocumentMut, edits:&BTreeMap<String,String>)->Result<()>{
     Ok(())
 }
 fn patch_text(raw:&str,expected:&DocumentMut,edits:&BTreeMap<String,String>)->Result<String>{
-    let mut section=String::new();let mut seen=0;let mut output=String::new();
+    let mut section=String::new();let mut seen=std::collections::BTreeSet::new();let mut output=String::new();
     for line in raw.split_inclusive('\n'){
         let trimmed=line.trim();
         if trimmed.starts_with('[')&&trimmed.ends_with(']'){section=trimmed.trim_matches(['[',']']).to_string();}
         if let Some((key,rhs))=trimmed.split_once('='){
-            let full=format!("{section}.{}",key.trim());
-            if edits.contains_key(&full){
-                let val=expected.get(&section).and_then(|t|t.get(key.trim())).context("Missing edited value")?;
-                let encoded=val.to_string();
-                let suffix=comment_suffix(rhs);
-                let ending=if line.ends_with("\r\n"){"\r\n"}else if line.ends_with('\n'){"\n"}else{""};
-                output.push_str(&format!("{} = {}{}{}",key.trim(),encoded,suffix,ending));seen+=1;continue;
+            let k=key.trim();
+            if !k.starts_with('#'){
+                let full=format!("{section}.{k}");
+                if edits.contains_key(&full){
+                    seen.insert(full);
+                    if let Some(val)=expected.get(&section).and_then(|t|t.get(k)){
+                        let encoded=val.to_string();
+                        let suffix=comment_suffix(rhs);
+                        let ending=if line.ends_with("\r\n"){"\r\n"}else if line.ends_with('\n'){"\n"}else{""};
+                        output.push_str(&format!("{k} = {encoded}{suffix}{ending}"));
+                    }
+                    continue;
+                }
             }
         }
         output.push_str(line);
     }
-    ensure!(seen==edits.len(),"Config layout changed; restore a valid Hotfix 2 configuration");
-    let parsed:DocumentMut=output.parse()?;ensure!(&parsed==expected,"Config patch would change unrelated settings");
+    let missing_overrides:Vec<(&String,&String)>=edits.iter().filter(|(k,_)|k.starts_with("overrides.")&&!seen.contains(*k)).collect();
+    if !missing_overrides.is_empty(){
+        let mut add=String::new();
+        for (full,v) in &missing_overrides{
+            seen.insert((*full).clone());
+            if v.as_str()!="default"{
+                let k=full.strip_prefix("overrides.").unwrap();
+                add.push_str(&format!("{k} = \"{v}\"\n"));
+            }
+        }
+        if !add.is_empty(){
+            if let Some(pos)=output.find("[overrides]"){
+                let after=output[pos..].find('\n').map(|i|pos+i+1).unwrap_or(output.len());
+                output.insert_str(after,&add);
+            }else{
+                if !output.ends_with('\n'){output.push('\n');}
+                output.push_str("\n[overrides]\n");
+                output.push_str(&add);
+            }
+        }
+    }
+    ensure!(seen.len()==edits.len(),"Config layout changed; restore a valid Hotfix 2 configuration");
+    let parsed:DocumentMut=output.parse()?;
+    let norm=|d:&DocumentMut|{let mut c=d.clone();if c.get("overrides").and_then(Value::as_table).is_some_and(|t|t.is_empty()){c.remove("overrides");}c};
+    ensure!(norm(&parsed)==norm(expected),"Config patch would change unrelated settings");
     Ok(output)
 }
 fn verify(root:&Path)->Result<()>{
@@ -197,7 +235,9 @@ fn read_fps_series(root:&Path)->Vec<f32>{
     let doc=config(&app.root)?;
     ensure!(current(&doc,"meta.last_version").as_deref()==Some(BASE),"Expected native 0.7.0-hotfix2 configuration");
     let last_exit=fs::read_to_string(app.root.join("logs/session.json")).ok().and_then(|s|serde_json::from_str::<serde_json::Value>(&s).ok()).and_then(|v|v["exit_code"].as_i64());
-    Ok(Snapshot{game_dir:read_game(&app.root),options:FIELDS.iter().filter_map(|(key,_)|Some((key.to_string(),current(&doc,key)?))).collect(),setup_done:current(&doc,"meta.setup_done").as_deref()==Some("true"),console:current(&doc,"meta.console").unwrap_or_default(),title_id:saves::title_id(&app.root).ok(),root:app.root.display().to_string(),mfg_override:mfg_override_warning(&app.root),runtimes:probe_runtimes(&app.root),fps_series:read_fps_series(&app.root),last_exit})
+    let mut options:BTreeMap<String,String>=FIELDS.iter().filter_map(|(key,_)|Some((key.to_string(),current(&doc,key)?))).collect();
+    options.entry("overrides.LARP_DLSS_RR_PRESET".into()).or_insert_with(||"default".into());
+    Ok(Snapshot{game_dir:read_game(&app.root),options,setup_done:current(&doc,"meta.setup_done").as_deref()==Some("true"),console:current(&doc,"meta.console").unwrap_or_default(),title_id:saves::title_id(&app.root).ok(),root:app.root.display().to_string(),mfg_override:mfg_override_warning(&app.root),runtimes:probe_runtimes(&app.root),fps_series:read_fps_series(&app.root),last_exit})
 })())}
 fn persist_config(root:&Path,raw:&str,text:&str)->Result<()>{
     if raw==text{return Ok(())}

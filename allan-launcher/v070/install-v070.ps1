@@ -23,7 +23,7 @@ function Check-Package([string]$package) {
 }
 if($VerifyOnly){Check-Package $target;exit 0}
 $frontend=Join-Path $root 'allan-lmb-v070-direct.exe'
-if(!(Test-Path -LiteralPath $frontend -PathType Leaf) -or (Get-FileHash -LiteralPath $frontend -Algorithm SHA256).Hash -ne 'c9db4e409a5b524db0574c34efb0258641e43f65de1a9e8d367678de1a85af61'){throw 'Allan frontend missing or altered; extract the release ZIP again.'}
+if(!(Test-Path -LiteralPath $frontend -PathType Leaf) -or (Get-FileHash -LiteralPath $frontend -Algorithm SHA256).Hash -ne 'cd0373286bbceb113f63088e7933dfefbc2b2ce84ea252ddc82eba893f0692d4'){throw 'Allan frontend missing or altered; extract the release ZIP again.'}
 if(Test-Path -LiteralPath $target){throw 'Installation folder already exists. To prevent overwriting your saves and settings, use a fresh folder for this release.'}
 $stage=Join-Path $root ('install-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $stage | Out-Null
@@ -42,7 +42,7 @@ Check-Package $package
 Copy-Item -LiteralPath $frontend -Destination (Join-Path $package 'allan-lmb-v070-direct.exe')
 $heapHelper=Join-Path $root 'allan-nvidia-heap.exe'
 if(Test-Path -LiteralPath $heapHelper -PathType Leaf){
-    if((Get-FileHash -LiteralPath $heapHelper -Algorithm SHA256).Hash -ne 'd8a7b21f2cbf05e3e682b0d91434a94557560ed43696fedf9d06c67b2ee87af0'){throw 'NVIDIA heap helper altered; extract the release ZIP again.'}
+    if((Get-FileHash -LiteralPath $heapHelper -Algorithm SHA256).Hash -ne '8260230709100f6d7d78b9d80231e78193195dc314d7322bb7421879413480ab'){throw 'NVIDIA heap helper altered; extract the release ZIP again.'}
     Copy-Item -LiteralPath $heapHelper -Destination (Join-Path $package 'allan-nvidia-heap.exe')
 }
 $xessSrc=Join-Path $root 'xess'
