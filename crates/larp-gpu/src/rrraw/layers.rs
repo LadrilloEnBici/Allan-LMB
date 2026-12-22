@@ -175,7 +175,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     if (word == 0xffffffffu || (filled && count == 0u && (flags & 1u) != 0u)) return;
 
     float3 color = samples[id.xy].rgb;
-    if (!all(color > -65000.0 && color < 48.0)) color = 0.0;
+    if (!all(isfinite(color) && color > -65000.0 && color <= 65408.0)) color = 0.0;
     float scale = 1.0;
     if ((word & (1u << 31u)) != 0u) {
         uint tag = (word >> 24u) & 3u;
@@ -297,6 +297,72 @@ mod tests {
                 [sentinel, four_times_own, 0, own, sentinel]
             );
             assert_eq!(control.u32_words()[4], four_times_own);
+        }
+    }
+
+    #[test]
+    fn rrraw_layers_preserves_bright_hdr_samples() {
+        let alloc = [1, 1];
+        let extent = [1, 1];
+        let sentinel = 0xdeadbeef;
+        let mut f = Fixture::new();
+        let pass = f.pass(ROOT, PACKING, SOURCE);
+        let color = f.texture(
+            alloc,
+            DXGI_FORMAT_R11G11B10_FLOAT,
+            4,
+            &bytes_u32([r11g11b10_power(6)]),
+            READ,
+            false,
+        );
+        let owner = f.texture(
+            alloc,
+            DXGI_FORMAT_R32_UINT,
+            4,
+            &bytes_u32([0x40000000]),
+            READ,
+            false,
+        );
+        let out: [ID3D12Resource; 2] = std::array::from_fn(|_| {
+            f.texture(
+                alloc,
+                DXGI_FORMAT_R32_UINT,
+                4,
+                &bytes_u32([sentinel]),
+                UAV,
+                true,
+            )
+        });
+        let input = Inputs {
+            samples: &color,
+            sample_format: DXGI_FORMAT_R11G11B10_FLOAT,
+            sample_srv: None,
+            owners: &owner,
+            owner_srv: None,
+        };
+        let (reads, writes, words) = bindings(
+            Layer::Water,
+            input,
+            out.each_ref().map(packed),
+            extent,
+            0x010,
+            1.0,
+        )
+        .unwrap();
+        f.dispatch(
+            &pass,
+            &reads,
+            &writes,
+            &words,
+            groups(extent, 8),
+            OutputState::Uav,
+        );
+        let read = out.each_ref().map(|o| f.read(o, 4, UAV));
+        f.run();
+        // A 64.0 HDR sample (a sun highlight) must survive and pack to 0xb4020100,
+        // not be zeroed by an over-tight upper bound.
+        for r in &read {
+            assert_eq!(r.u32_words()[0], 0xb4020100);
         }
     }
 

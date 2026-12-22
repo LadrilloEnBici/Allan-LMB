@@ -9102,8 +9102,12 @@ impl<'a> Lower<'a> {
             if lo_b == 0x0000_0000 && hi_b == 0x3F80_0000 {
                 return self.unary(7, x);
             }
-            let t = self.max_min(true, lo_v, x);
-            return self.max_min(false, hi_v, t);
+            // Two zero bounds (-0 and +0) are left to the long form: a host's
+            // min/max may give either zero, and the sign is all there is to them.
+            if (lo_b | hi_b) & 0x7FFF_FFFF != 0 {
+                let t = self.max_min(true, lo_v, x);
+                return self.max_min(false, hi_v, t);
+            }
         }
         let c = self.cur;
         let lo = self.binary(36, a, b);
@@ -11353,6 +11357,33 @@ impl<'a> Lower<'a> {
             return Some(false);
         }
         None
+    }
+
+    /// The value the atlas holds for the title's `root`, `round(63 sqrt(v))`: `round(63 v)`, which
+    /// the tiled lighting reads as the visibility itself. At most 63: the two denoise programs
+    /// store a sum of nine visibilities in some lanes, which runs over the byte.
+    fn shadow_atlas_linear(&mut self, root: V) -> V {
+        let c = self.cur;
+        let i32t = self.s.t.i32;
+        let (k31, k63) = (self.s.m.i32(31), self.s.m.i32(63));
+        let root = self.s.op(c, "binary.i32", Attr::ReadNone, i32t, 40, &[root, k63]);
+        let square = self.s.m.bin(c, Bin::Mul, root, root);
+        let rounded = self.s.m.bin(c, Bin::Add, square, k31);
+        self.s.m.bin(c, Bin::UDiv, rounded, k63)
+    }
+
+    /// The title's `round(63 sqrt(v))` for the `linear` value the atlas holds, which the program
+    /// squares after its read. Every value [`Self::shadow_atlas_linear`] makes comes back to
+    /// itself through both, so a history that does not change does not drift.
+    fn shadow_atlas_root(&mut self, linear: V) -> V {
+        let c = self.cur;
+        let k63 = self.s.m.i32(63);
+        let scaled = self.s.m.bin(c, Bin::Mul, linear, k63);
+        let scaled = self.s.m.cast(c, Cast::UiToFp, scaled, self.s.t.f32);
+        let root = self.unary(24, scaled);
+        let half = self.s.m.f32(0.5f32.to_bits());
+        let up = self.s.m.bin(c, Bin::Add, root, half);
+        self.s.m.cast(c, Cast::FpToUi, up, self.s.t.i32)
     }
 
     /// Anchors the shadow-atlas writer pack `v_lshl_or_b32 dst, class, 6, val` to the
@@ -18098,7 +18129,8 @@ impl<'a> Lower<'a> {
                     let k2 = k(self, 2);
                     let k63 = k(self, 63);
                     let shifted = self.s.m.bin(c, Bin::LShr, b, k2);
-                    return Ok(self.s.m.bin(c, Bin::And, shifted, k63));
+                    let linear = self.s.m.bin(c, Bin::And, shifted, k63);
+                    return Ok(self.shadow_atlas_root(linear));
                 }
                 let (op, a, b) = match name {
                     "v_and_b32" => (Bin::And, a, b),
@@ -18143,7 +18175,8 @@ impl<'a> Lower<'a> {
                             let k2 = k(self, 2);
                             let k3 = k(self, 3);
                             let cls = self.s.m.bin(c, Bin::And, a, k3);
-                            let shifted = self.s.m.bin(c, Bin::Shl, d, k2);
+                            let linear = self.shadow_atlas_linear(d);
+                            let shifted = self.s.m.bin(c, Bin::Shl, linear, k2);
                             return Ok(self.s.m.bin(c, Bin::Or, shifted, cls));
                         }
                         let b = m31(self, b);

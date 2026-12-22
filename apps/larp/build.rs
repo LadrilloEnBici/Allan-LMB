@@ -347,18 +347,10 @@ fn replacements() {
                 active_jobs.push(job);
             }
         }
-        // Keep large compute shaders (e.g. >150 KiB such as 191ecaed66eea3b1)
-        // serialized so peak compiler RAM never stacks across parallel workers (#249).
-        const HEAVY_SHADER_BYTES: u64 = 150 * 1024;
-        let (serial_jobs, parallel_jobs_list): (Vec<_>, Vec<_>) = active_jobs
-            .into_iter()
-            .partition(|(from, _, _, _, _, _, _, _)| std::fs::metadata(from).is_ok_and(|m| m.len() > HEAVY_SHADER_BYTES));
-        for (from, to, profile, heap_size, opt_flag, extra, is_6_10, ieee_strict) in serial_jobs {
-            let tool = if is_6_10 { compiler_6_10.as_deref().unwrap() } else { &compiler };
-            if let Err(e) = compile(tool, from, &to, &profile, heap_size, opt_flag, extra, ieee_strict) {
-                failed.push(e);
-            }
-        }
+        // The largest first, so that no long one is left alone at the end. dxc peaks near
+        // 260 MB on the largest source, and the workers are few (`parallel_jobs`).
+        active_jobs.sort_by_key(|job| std::cmp::Reverse(std::fs::metadata(job.0).map_or(0, |m| m.len())));
+        let parallel_jobs_list = active_jobs;
         if !parallel_jobs_list.is_empty() {
             let workers = parallel_jobs().min(parallel_jobs_list.len());
             let next = AtomicUsize::new(0);
@@ -387,4 +379,32 @@ fn replacements() {
         }
     }
     assert!(failed.is_empty(), "replacement shaders:\n{}", failed.join("\n"));
+    manifest(&out);
+}
+
+/// The release the compiled replacements belong to, as the launcher names it.
+const RELEASE: &str = "v0.8.1";
+
+/// `MANIFEST.json` beside the compiled replacements: the launcher moves a `bin/shader-replace`
+/// without one, or with a `.dxil` it does not list, out of the way as left over from an older
+/// release. Written only when it changes, so the folder's own change does not run the script again.
+fn manifest(out: &Path) {
+    let mut names: Vec<String> = std::fs::read_dir(out)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n.ends_with(".dxil"))
+        .collect();
+    names.sort();
+    // The names are hex digits and stage names (`profile`): nothing in them needs escaping.
+    let files: Vec<String> = names.iter().map(|n| format!("    \"{n}\": \"\"")).collect();
+    let text = format!(
+        "{{\n  \"schema\": 1,\n  \"release\": \"{RELEASE}\",\n  \"version\": \"{RELEASE}\",\n  \"files\": {{\n{}\n  }}\n}}\n",
+        files.join(",\n")
+    );
+    let to = out.join("MANIFEST.json");
+    if std::fs::read_to_string(&to).ok().as_deref() != Some(text.as_str()) {
+        std::fs::write(&to, text).unwrap_or_else(|e| panic!("{}: {e}", to.display()));
+    }
 }

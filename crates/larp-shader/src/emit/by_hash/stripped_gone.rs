@@ -45,7 +45,9 @@
     0x03e3e26783a5799b, // CS_RayBudgeting_Cull_RayBinning (without early-outs; 3 branches left out)
     0xd2b169b82f67ec5b, // CS_RayPrePass_Alpha (without skips, scalars followed; 20 branches left out)
     0x7168dd781ca7efb9, // CS_RayPrePass_Opaque_SSR (without skips; 54 branches left out)
-    // Tiled shadow programs excluded from Rule::LanePairs (255-GPR cliff & foliage dark blocks):
+    // Tiled shadow programs. The lane-paired ones (the PPPC/CB cascade variants in `WHOLE`, the
+    // `TILED_SHADOW_PAIRS` entries, and `CASCADES_ALPHA_CB`) keep this stripped form as their
+    // fallback should their lane-pair form refuse on a given host:
     0xf133e35efed2a48a, // CS_ShadowRenderTiledCascadesAlphaCBPPPC (without skips, scalars followed)
     0x20b78ee12ecdb57d, // CS_ShadowRenderTiledCascadesCBPPPC (without skips, scalars followed)
     0xce79e9eba7ae0348, // CS_ShadowRenderTiledCascadesPPPC (without skips, scalars followed)

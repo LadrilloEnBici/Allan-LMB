@@ -2638,6 +2638,26 @@ mod zero_hlsl_nonrt_tests {
     }
 
     #[test]
+    fn shadow_atlas_values_hold_the_visibility_and_do_not_drift() {
+        // The arithmetic of `shadow_atlas_linear` and `shadow_atlas_root`.
+        let linear = |root: u32| (root.min(63) * root.min(63) + 31) / 63;
+        let root = |linear: u32| ((linear * 63) as f32).sqrt().mul_add(1.0, 0.5) as u32;
+        assert_eq!((linear(0), linear(63), linear(189)), (0, 63, 63));
+        for r in 0..=63 {
+            let held = linear(r);
+            assert_eq!(linear(root(held)), held, "{r} drifts");
+            let v = (r as f32 / 63.0).powi(2);
+            assert!((held as f32 / 63.0 - v).abs() <= 0.5 / 63.0 + 1e-6, "{r}: {held}");
+        }
+        for held in 0..=63u32 {
+            assert!(linear(root(held)).abs_diff(held) <= 1, "{held}");
+        }
+        // 5% lit: shown as 5%, not as its square root, 22%.
+        let shown = (linear((63.0 * 0.05f32.sqrt() + 0.5) as u32) << 2) as f32 / 255.0;
+        assert!((shown - 0.05).abs() < 0.01, "{shown}");
+    }
+
+    #[test]
     fn shadow_atlas_ir_ignores_unanchored_shift_six() {
         let mut w = vec![
             vop1(0x01, 8, int(3)),

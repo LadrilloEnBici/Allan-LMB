@@ -1244,6 +1244,10 @@ pub struct FenceWait {
 /// The hooks of one build.
 #[derive(Debug, Clone, Copy)]
 pub struct Hooks {
+    /// The phone's exposure step (`apps/larp` `phone_exposure.rs`).
+    pub phone_exposure: Option<PhoneExposure>,
+    /// The saved HDR calibration's hold at start (`larp_hle::hdr_calibration`).
+    pub hdr_calibration: Option<HdrCalibration>,
     /// BLAKE3 of the original executable, hex.
     pub blake3: &'static str,
     pub pieces: Option<Pieces>,
@@ -1420,6 +1424,142 @@ pub struct FrameRing {
     pub page_size: usize,
     /// `DAT_14a943914` (u32 transient page count; stock `0xD8` = 216, fallback `0x20` = 32).
     pub page_count: usize,
+}
+
+/// A place in the title's code a hook relies on without changing it, with
+/// its bytes (compared before the hook goes in).
+#[derive(Debug, Clone, Copy)]
+pub struct Code {
+    pub rva: usize,
+    pub bytes: &'static [u8],
+}
+
+/// The title's auto exposure snaps for a frame when the phone comes out or
+/// goes away (`apps/larp` `phone_exposure.rs`). The phone's script sets a
+/// timecycle modifier as the phone comes up (the depth of field behind it,
+/// by hash, through [`Self::set`]) and clears it as the phone goes
+/// ([`Self::clear`]). Both end in the exposure reset request
+/// ([`Self::request`]) with [`Self::frames`]: while the counter it writes is
+/// above 0, the auto exposure drops its averaged history and takes its target
+/// at once, one frame a count ([`Self::count_read`], [`Self::count_down`]).
+/// With the phone in view the target is about half a stop away, so the scene
+/// steps brighter or darker. Found and fixed by PengVIn 9293224
+/// (`phone_exposure.rs`, GPL-3.0-or-later).
+#[derive(Debug, Clone, Copy)]
+pub struct PhoneExposure {
+    /// The set by hash `(hash)`, the native's only callee: `sub rsp, 28h;
+    /// mov edx, ecx` hooked.
+    pub set: Function,
+    /// The rest of the set: the modifier looked up, its index stored as the
+    /// script's modifier, no transition, then `mov ecx, 3` and a jump to the
+    /// request.
+    pub set_body: Code,
+    /// The clear `()`: `mov rax, 3F800000FFFFFFFFh` hooked.
+    pub clear: Function,
+    /// The rest of the clear: `mov ecx, 3`, no modifier and strength 1
+    /// stored, then a jump to the request.
+    pub clear_body: Code,
+    /// The request `(frames)`: `mov [counter], ecx; ret`.
+    pub request: Code,
+    /// The auto exposure's read of the counter, and its count down.
+    pub count_read: Code,
+    pub count_down: Code,
+    /// Offsets in the image of the counter (a u32) and of the script's
+    /// modifier index (an i32, -1 for none).
+    pub counter: usize,
+    pub script_modifier: usize,
+    /// What the set and the clear request, and the phone's modifier hash.
+    pub frames: u32,
+    pub phone: u32,
+}
+
+/// The saved HDR calibration lost at start (`larp_hle::hdr_calibration`).
+/// The title loads the saved profile on a thread of its own while its main
+/// thread runs the renderer's init, and the profile reaches the settings
+/// manager as its pending block. The renderer takes the HDR calibration only
+/// from its settings listener, as a change, and registers that listener in
+/// stage 2 of its init. A profile applied before then leaves the calibration
+/// at the renderer's defaults until the player changes it in the menu. The
+/// pending block is held (its flag kept up) until stage 2 has returned.
+/// The manager's update is `SettingsManager::update`. Found and fixed by
+/// PengVIn 9293224 (`hdr_calibration.rs`, GPL-3.0-or-later).
+#[derive(Debug, Clone, Copy)]
+pub struct HdrCalibration {
+    /// `frame_settings_mgr_commit_pending(manager)`, the update's only call
+    /// to it: nothing while a restart is pending, else the pending block
+    /// applied (a jump to `SettingsManager::apply`); the update clears the
+    /// pending flag after it. `cmp byte [rcx+248Bh], 0` hooked.
+    pub pending_apply: Function,
+    /// The renderer's staged init `(stage)`; stage [`Self::listeners_stage`]
+    /// registers the HDR calibration's settings listener.
+    pub render_init: Function,
+    pub listeners_stage: u32,
+    /// Offsets in the manager of the pending block, and in a block of the
+    /// HDR calibration (a u32, logged).
+    pub pending_block_at: usize,
+    pub calibration_at: usize,
+}
+
+#[cfg(test)]
+mod hdr_calibration_tests {
+    use super::*;
+
+    /// The hooked commit tests the manager's restart flag first, and the
+    /// pending block lies right after the current one.
+    #[test]
+    fn the_hdr_hold_reads_the_manager_s_own_offsets() {
+        let h = hooks("b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93").expect("the supported build");
+        let c = h.hdr_calibration.expect("the supported build's hdr_calibration entry");
+        let m = h.settings.expect("the supported build's settings manager");
+        assert_eq!(c.pending_apply.entry[..2], [0x80, 0xB9], "cmp byte [rcx+disp32], imm8");
+        assert_eq!(u32::from_le_bytes(c.pending_apply.entry[2..6].try_into().unwrap()) as usize, m.restart_flag_at);
+        assert_eq!(c.pending_block_at, m.current_at + crate::settings::BLOCK_SIZE);
+        assert!(c.calibration_at + 4 <= crate::settings::BLOCK_SIZE);
+        for f in [c.pending_apply, c.render_init] {
+            assert!((5..=19).contains(&f.entry.len()) && f.rip_relative.is_empty());
+        }
+    }
+}
+
+#[cfg(test)]
+mod phone_exposure_tests {
+    use super::*;
+
+    /// Where a RIP-relative operand whose 32-bit displacement is at `at` in
+    /// `code` points, for an instruction that ends at `end` in it.
+    fn target(code: &Code, at: usize, end: usize) -> usize {
+        let disp = i32::from_le_bytes(code.bytes[at..at + 4].try_into().unwrap());
+        (code.rva as i64 + end as i64 + i64::from(disp)) as usize
+    }
+
+    /// The set and the clear request `frames` and jump to the request, which
+    /// writes the counter the auto exposure reads and counts down; the set
+    /// stores the modifier's index where the hook reads it.
+    #[test]
+    fn the_phone_s_sites_agree_with_each_other() {
+        let p = hooks("b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93")
+            .and_then(|h| h.phone_exposure)
+            .expect("the supported build's phone_exposure entry");
+        assert_eq!(p.set_body.rva, p.set.rva + p.set.entry.len());
+        assert_eq!(p.clear_body.rva, p.clear.rva + p.clear.entry.len());
+        for f in [p.set, p.clear] {
+            assert!((5..=19).contains(&f.entry.len()) && f.rip_relative.is_empty());
+        }
+        // mov [rip+d], eax: the looked-up index stored as the script's modifier.
+        assert_eq!(p.set_body.bytes[12..14], [0x89, 0x05]);
+        assert_eq!(target(&p.set_body, 14, 18), p.script_modifier);
+        // mov ecx, frames; then jmp rel32 to the request.
+        for (body, mov) in [(p.set_body, 28), (p.clear_body, 0)] {
+            assert_eq!(body.bytes[mov], 0xB9);
+            assert_eq!(u32::from_le_bytes(body.bytes[mov + 1..mov + 5].try_into().unwrap()), p.frames);
+            let n = body.bytes.len();
+            assert_eq!(body.bytes[n - 5], 0xE9);
+            assert_eq!(target(&body, n - 4, n), p.request.rva);
+        }
+        assert_eq!(target(&p.request, 2, 6), p.counter);
+        assert_eq!(target(&p.count_read, 2, 6), p.counter);
+        assert_eq!(target(&p.count_down, 6, 10), p.counter);
+    }
 }
 
 const HOOKS: &[Hooks] = &[Hooks {
@@ -2453,6 +2593,47 @@ const HOOKS: &[Hooks] = &[Hooks {
             entry: &[0xC5, 0xFA, 0x10, 0x05, 0x78, 0x16, 0x55, 0x05],
             rip_relative: &[4],
         },
+    }),
+    phone_exposure: Some(PhoneExposure {
+        // sub rsp, 28h; mov edx, ecx.
+        set: Function { rva: 0x3C2_3680, entry: &[0x48, 0x83, 0xEC, 0x28, 0x89, 0xCA], rip_relative: &[] },
+        set_body: Code {
+            rva: 0x3C2_3686,
+            bytes: &[
+                0x48, 0x8D, 0x0D, 0x33, 0x32, 0xF2, 0x06, 0xE8, 0xAE, 0xE9, 0xA5, 0xFC, 0x89, 0x05, 0x6C, 0x84, 0xF2,
+                0x06, 0xC7, 0x05, 0x6A, 0x84, 0xF2, 0x06, 0xFF, 0xFF, 0xFF, 0xFF, 0xB9, 0x03, 0x00, 0x00, 0x00, 0x48,
+                0x83, 0xC4, 0x28, 0xE9, 0x40, 0xA2, 0xF5, 0x01,
+            ],
+        },
+        // mov rax, 3F800000FFFFFFFFh.
+        clear: Function {
+            rva: 0x3C3_5F40,
+            entry: &[0x48, 0xB8, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x80, 0x3F],
+            rip_relative: &[],
+        },
+        clear_body: Code {
+            rva: 0x3C3_5F4A,
+            bytes: &[
+                0xB9, 0x03, 0x00, 0x00, 0x00, 0x48, 0x89, 0x05, 0xAE, 0x5B, 0xF1, 0x06, 0xC7, 0x05, 0xAC, 0x5B, 0xF1,
+                0x06, 0xFF, 0xFF, 0xFF, 0xFF, 0xC6, 0x05, 0xB1, 0x5B, 0xF1, 0x06, 0x00, 0xE9, 0x84, 0x79, 0xF4, 0x01,
+            ],
+        },
+        request: Code { rva: 0x5B7_D8F0, bytes: &[0x89, 0x0D, 0x0A, 0xBF, 0xAD, 0x01, 0xC3] },
+        count_read: Code { rva: 0x555_30D9, bytes: &[0x8B, 0x05, 0x21, 0x67, 0x10, 0x02] },
+        count_down: Code { rva: 0x555_322F, bytes: &[0x41, 0xFF, 0xC8, 0x44, 0x89, 0x05, 0xC7, 0x65, 0x10, 0x02] },
+        counter: 0x765_9800,
+        script_modifier: 0xAB4_BB04,
+        frames: 3,
+        phone: 0x89FC_4A95,
+    }),
+    hdr_calibration: Some(HdrCalibration {
+        // cmp byte [rcx+248Bh], 0.
+        pending_apply: Function { rva: 0x224_6720, entry: &[0x80, 0xB9, 0x8B, 0x24, 0x00, 0x00, 0x00], rip_relative: &[] },
+        // push r14, rsi, rdi, rbx.
+        render_init: Function { rva: 0x1E7_77E0, entry: &[0x41, 0x56, 0x56, 0x57, 0x53], rip_relative: &[] },
+        listeners_stage: 2,
+        pending_block_at: 0xF40,
+        calibration_at: 0x484,
     }),
 }];
 

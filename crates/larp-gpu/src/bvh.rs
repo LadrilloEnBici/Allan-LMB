@@ -376,20 +376,46 @@ pub(crate) fn report(frames: f64) {
 /// The title's programs that walk structures (`image_bvh*`): larp hash,
 /// name.
 #[cfg(feature = "diagnostics")]
-const WALKERS: [(&str, &str); 13] = [
+const WALKERS: [(&str, &str); 39] = [
+    ("002e93a6cc2aa355", "CS_TraceShadowRays_Half"),
+    ("07c93bfb77fecebb", "CS_TraceShadowRays_Full"),
     ("0873f80dd84a3c5c", "RaytraceShadows_Mixed"),
+    ("0e64f14fae060d04", "CS_TraceShadowRays_Quarter"),
+    ("1250dc0656b3c091", "RTShadowTrace32TemporalHQ_Tiled"),
     ("17829ac71aab4e8d", "RTDistantShadowTraceTemporalUpsample4X32_Tiled"),
+    ("221925bf9ed4e06e", "RTShadowTrace32TemporalHQ_OneOver8RPP_TiledFarOnly"),
+    ("22f3f0f74693bff9", "RTShadowTrace32TemporalHQ_OneOver4RPP_TiledFarOnly"),
     ("32ed072b9f845048", "LaserLightShadowRaytracing"),
     ("3592426e3e9142d8", "Primary_GatherVBuffer_WithFar"),
     ("36f04a4ed0ad1d9b", "GatherAlphaVBuffer_WithFar"),
+    ("43ce3255529b200a", "RTShadowTrace32TemporalHQ"),
+    ("4e816e1ef600ddcf", "TraceShadowRays_Fullres"),
+    ("534b3645dd344ab2", "RTShadowTrace32HQ_TiledFarOnly"),
     ("559d9f0184e15fe3", "TraceShadowRays_Checkerboard"),
+    ("693d1d787d4a22eb", "RTShadowTrace32TemporalHQ_OneOver4RPP_Tiled"),
     ("6d7fe7745ab9c6d8", "RaytraceVBuffer_RayBinning_ShaderBinning_Mixed_WithFar"),
+    ("7ec122fc9eedf367", "RTShadowTrace32TemporalHQ_OneOver8RPP_Tiled"),
+    ("813783478ebb80e6", "RTShadowTrace32TemporalHQ_TiledFarOnly"),
+    ("881646f629ed5b13", "RTShadowTrace32HQFarOnly"),
+    ("96ccb14ef981fd85", "CS_TraceShadowRays_Eighth"),
+    ("9701445db7a7e2f9", "RTShadowTrace32TemporalHQ_OneOver4RPPFarOnly"),
+    ("9ad3577822ed8af2", "RTShadowTrace32TemporalHQ_OneOver4RPP"),
     ("a1b20bc47e3c9597", "RTDistantShadowTrace32_Tiled"),
+    ("a41f0b553a07e79d", "RTShadowTrace32TemporalHQ_OneOver2RPP_TiledFarOnly"),
+    ("a96bb7e19625fc8d", "RTShadowTrace32TemporalHQ_OneOver2RPPFarOnly"),
     ("afeea48bbb9913ad", "RTDistantShadowTraceLeakPlugTemporalUpsample4X32_Tiled"),
+    ("b1e1f8b58b12a8bb", "RTShadowTrace32TemporalHQFarOnly"),
     ("b58eb3ca6ee46427", "IrradianceCache_GatherVBuffer_WithFar"),
+    ("c2d3fdeffa839418", "RTShadowTrace32TemporalHQ_OneOver2RPP"),
+    ("d50c03da6d935d87", "RTShadowTrace32TemporalHQ_OneOver8RPP"),
+    ("dbdbf36298727135", "TraceShadowRays_FullAdaptive"),
     ("e8c962358d862e3f", "RTDistantShadowTraceLeakPlug32_Tiled"),
+    ("e9c39e7efe3c508d", "RTShadowTrace32HQ"),
     ("f22a76fcb967ee59", "ScreenProbes_TraceRays_RayBinning_BVH_Mixed_ShaderBinning_WithFar"),
     ("f607780aa8e502d0", "IrradianceCache_ShadowTrace_WithFar"),
+    ("f656e96a62bb116b", "RTShadowTrace32TemporalHQ_OneOver8RPPFarOnly"),
+    ("fb515ca95d694c18", "RTShadowTrace32HQ_Tiled"),
+    ("ffd9788ba9fec033", "RTShadowTrace32TemporalHQ_OneOver2RPP_Tiled"),
 ];
 
 /// In the timing run (`LARP_GPU_TIMING`): the card's time of each program that walks
@@ -484,6 +510,16 @@ mod tests {
         for other in ["36f04a4ed0ad1d9b", "6d7fe7745ab9c6d8", "f607780aa8e502d0", "214cae4f6e1ef745", ""] {
             assert_eq!(gather_barriers_with(other, true, true), NONE, "{other}");
         }
+    }
+
+    #[cfg(feature = "diagnostics")]
+    #[test]
+    fn the_timing_run_names_every_ray_traced_sun_shadow_program() {
+        for hash in larp_shader::emit::sites::sun_shadows::PROGRAMS {
+            let name = super::WALKERS.iter().find(|(h, _)| *h == format!("{hash:016x}")).map(|w| w.1);
+            assert!(name.is_some_and(|n| n.starts_with("RTShadowTrace32")), "{hash:016x} {name:?}");
+        }
+        assert!(super::WALKERS.windows(2).all(|w| w[0].0 < w[1].0));
     }
 
     /// A 16-byte block record: `x` and `y` as the loaders read them.

@@ -1,5 +1,5 @@
 //! Verification that all nine local shadow-atlas shaders stay layout-consistent on
-//! `value << 2 | class` (two via `by_hash/code.rs`, seven via the `shadow_atlas` IR rule).
+//! `round(63 v) << 2 | class` (two via `by_hash/code.rs`, seven via the `shadow_atlas` IR rule).
 
 use std::path::Path;
 
@@ -65,8 +65,9 @@ fn translated_writers_keep_the_visibility_in_the_high_bits() {
         text(&rule_words("0x40c3_10aa_bce1_82f4")),
         [
             "s_mov_b64 s[36:37], exec",
-            "v_fma_f32 v5, lit(0x427c0000), v5, 0.5",
-            "v_cvt_u32_f32 v5, v5",
+            "v_mul_f32 v5, v5, v5",
+            "v_mul_f32 v5, lit(0x427c0000), v5",
+            "v_cvt_rpi_i32_f32 v5, v5",
             "v_lshlrev_b32 v5, 2, v5",
             "s_mov_b64 exec, s[36:37]",
         ]

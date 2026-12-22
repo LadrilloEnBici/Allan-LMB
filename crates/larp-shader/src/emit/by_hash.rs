@@ -633,7 +633,7 @@ const DECAL_FINITE_MATH: &[(u64, u8)] = &[
 
 const DECAL_GUARDED_RECIPROCALS: &[(u64, &[usize])] = &[(0xc418_3d3c_bee2_8e8e, &[0x33c, 0x2e64, 0x2ed0])];
 
-/// The seven shadow-atlas hashes rewritten in IR (`value << 2 | class`).
+/// The seven shadow-atlas hashes rewritten in IR (`round(63 v) << 2 | class`).
 pub fn shadow_atlas_layout_hashes() -> &'static [u64] {
     SHADOW_ATLAS_LAYOUT
 }
@@ -1232,7 +1232,7 @@ fn rules_for_in(container: &[u8], sound_legacy_muls: &[u64]) -> [u8; 32] {
         }
         if shadow_atlas {
             f.u64(19);
-            f.u32(0);
+            f.u32(1);
         }
         if submerged_volume_columns {
             f.u64(20);

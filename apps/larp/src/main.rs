@@ -22,6 +22,7 @@ mod mips;
 mod mods;
 #[cfg(windows)]
 mod nvprofile;
+mod phone_exposure;
 mod pieces;
 mod poolfix;
 mod poolfull;

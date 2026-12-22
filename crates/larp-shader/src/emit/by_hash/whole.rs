@@ -1,7 +1,19 @@
 // Epoch 2 union of the original and LC2 rules, with subsequent per-shader fixes.
-// Excluded 255-GPR cliffs: f133e35efed2a48a, fa0bd10a35bfef3c, ce79e9eba7ae0348,
-// be6ce5d849d51127, 20b78ee12ecdb57d, 922e1d0ee1e19a85.
 &[
+    // The five directional-cascade tiled shadow writers (`CS_ShadowRenderTiledCascades*` /
+    // `CS_ShadowRenderTiledMiscAlphaPPPC`) not covered by `cascades_alpha_cb.rs`. A thread group is
+    // one tile of the tile list (8 x 16 or 16 x 16 threads: two or four console waves); the code
+    // steers the filtering of a wave's block of pixels by what its 64 lanes hold together (DPP
+    // reductions, `s_bcnt1` of the wave's lanes, `v_readfirstlane_b32`, the wave's min/max depth
+    // ratio). A naive 32-lane host wave decides these for its own half, so the two halves of a
+    // block take different filters: 16 x 16 stair-stepped "dorito" blocks. Lane pairs (two console
+    // lanes per host thread) keep the whole console wave in one host wave, so the reductions are
+    // the console's with no exchange. Their stripped forms stay in `STRIPPED_GONE` as the fallback.
+    (0xf133e35efed2a48a, Rule::LanePairs), // CS_ShadowRenderTiledCascadesAlphaCBPPPC
+    (0x20b78ee12ecdb57d, Rule::LanePairs), // CS_ShadowRenderTiledCascadesCBPPPC
+    (0xce79e9eba7ae0348, Rule::LanePairs), // CS_ShadowRenderTiledCascadesPPPC
+    (0xfa0bd10a35bfef3c, Rule::LanePairs), // CS_ShadowRenderTiledMiscAlphaPPPC
+    (0xbe6ce5d849d51127, Rule::LanePairs), // CS_ShadowRenderTiledCascadesCB
     (0x136986812880cead, Rule::ConsoleBranches),
     (0x2cc4c197ee29e291, Rule::ConsoleBranches),
     (0x8dd8d739047fe557, Rule::ConsoleBranches),
