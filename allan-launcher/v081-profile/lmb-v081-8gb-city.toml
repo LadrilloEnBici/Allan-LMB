@@ -1,0 +1,125 @@
+[meta]
+cache_epoch = "v080-a"
+console = "series-s"
+game_dir = ""
+last_version = "0.8.1"
+profile = "custom"
+setup_done = true
+shader_hash = "1b3ed57b2809074f3ad7d4a28fca95720ed75ce97af8cacba46905224044d077"
+
+[graphics]
+aniso_16 = true
+depth_of_field = false
+dlss_preset = "default"
+fg_backend = "mvfg"
+fg_multiplier = "2x"
+hair_tile_shadows = true
+latency_mode = "reflex"
+local_shadow_quality = "low"
+low_memory = "auto"
+motion_blur = false
+motion_blur_scale = 0.25
+rain_fix = true
+ray_reconstruction = true
+rr_mode = "default"
+rr_raw = false
+rr_rt_blend = "off"
+rt_gi_ultra = false
+rt_ultra = "off"
+sharpen_mode = "off"
+sharpening = "0.15"
+soft_shadows = "high"
+stream_budget = 3800
+texture_detail = "full"
+tree_tessellation = false
+ui_half = "default"
+upscaler = "dlss"
+upscaler_mode = "balanced"
+volumetrics_quality = "low"
+vram_limit = "90"
+water_disturber_order = true
+weather_fix = true
+
+[updates]
+channel = "experimental"
+
+[raw_block]
+alpha_transmission = "low"
+async_compute_enabled = true
+bvh_quality = "low"
+decal_quality = "medium"
+decoration_resolution_shift = "1"
+deepsurface_quality = "low"
+directional_screen_space_shadow_quality = "0"
+fur_display_quality = "low"
+global_illumination_quality = "medium"
+grass_lod = "0.5"
+hair_gpu_memory_budget = "low"
+hair_simulation_quality = "low"
+imposter_quality = "low"
+lens_flares_screen_res_div_exponent = "2"
+manual_mip_bias = "0"
+map_msaa = false
+max_tex_upgrades_per_frame = "2"
+mirror_quality = "low"
+particle_quality = "low"
+ped_max_texture_quality = "medium"
+ped_prop_max_texture_quality = "medium"
+pom_quality = "medium"
+rt_directional_shadows = "low"
+rt_dynamic_shadows = false
+rt_local_shadows = "low"
+rt_lod_light_shadows = false
+shadow_alpha_shadow_quality = "low"
+shadow_alpha_tinted_shadows = false
+shadow_grass_shadows = "low"
+shadow_long_shadows = false
+shadow_particle_shadows = false
+sharpen_intensity = "0"
+small_cull_threshold = "2"
+ssro_sample_count = "2"
+subsurface_scatter_quality = "low"
+tex_lod_scale_global = "1"
+texture_quality = "medium"
+texture_streaming_quality = "low"
+transfer_queues_enabled = true
+tree_quality = "low"
+vehicle_hd_count = "0"
+volumetrics_lighting_quality = "low"
+volumetrics_raymarch_resolution_unclamped = false
+vrs_enabled = false
+water_lighting_quality = "medium"
+water_reflection_res_x = "512"
+water_reflection_res_y = "256"
+water_reflection_ssr = false
+water_surface_wave_sim_quality = "low"
+water_tessellation_quality = "low"
+world_height_shadow_quality = "0"
+
+[overrides]
+LARP_ASYNC_METER = "1"
+LARP_ASYNC_RESIDENT = "1"
+LARP_COPY_BATCH_BARRIERS = "1"
+LARP_DEEP_BARRIERS = "1"
+LARP_DLSS_RR_PRESET = "e"
+LARP_DSTORAGE_LOW_IO_PRIO = "0"
+LARP_ECL_COALESCE = "1"
+LARP_FIX_BOUND_SPLIT_RENDER_RES = "1"
+LARP_INLINE_GFX_PIECES = "1"
+LARP_NATIVE_FENCE_WAIT = "1"
+LARP_OPT_FENCE_WAIT = "1"
+LARP_PLACED_BUFFER_FAST = "1"
+LARP_PRECISE_COPY_WAIT = "1"
+LARP_RR_DENOISER = "light"
+LARP_SENDPREP = "1"
+LARP_SHADOW_FAST_LOOKUP = "1"
+LARP_SMART_SPLIT = "1"
+LARP_STORE_PROVENANCE = "1"
+LARP_SUBMIT_POST_OFFLOAD = "1"
+LARP_TEXTURE_BIAS = "0"
+LARP_WHOLE_ATOMIC = "1"
+
+[mods]
+auto_backup_saves = true
+clean_launch = true
+vise_auto_disable_mnk = true
