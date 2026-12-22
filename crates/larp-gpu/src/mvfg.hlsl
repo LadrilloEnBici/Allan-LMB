@@ -412,6 +412,25 @@ bool near_edge(bool inA_, int2 q, float zP)
         else if (eB && !eA)
             visB = false;
     }
+    // Allan V3: reject warped samples that landed on static screen-space UI/subtitles
+    // (avoids ghosted/doubled text smeared across moving background during camera pans,
+    // especially visible at 3x where two intermediate frames sit between A and B).
+    const float z0 = min(meters(dA0), meters(rzB(r)));
+    if (visA && visB && dot(m, m) > 4.0 && !(z0 > 15.0 && zP < z0 * 0.9))
+    {
+        const float3 dw_ab = abs(cA.rgb - cB.rgb);
+        if (max(dw_ab.r, max(dw_ab.g, dw_ab.b)) > 28.0)
+        {
+            const float3 da_st = abs(cA.rgb - bilinear(frameB, qA).rgb);
+            const float3 db_st = abs(cB.rgb - bilinear(frameA, qB).rgb);
+            const float sA = max(da_st.r, max(da_st.g, da_st.b));
+            const float sB = max(db_st.r, max(db_st.g, db_st.b));
+            if (sA < 6.0 && sB > 18.0)
+                visA = false;
+            else if (sB < 6.0 && sA > 18.0)
+                visB = false;
+        }
+    }
     // near the edge of the frame a sample fades out, so the line where one frame stops having the scene does not show
     const float few = (flags & F_NOCORE) == 0u ? 200.0 : 48.0;
     const float fA = saturate(min(min(qA.x, lim.x - qA.x), min(qA.y, lim.y - qA.y)) / few);
@@ -481,10 +500,12 @@ bool near_edge(bool inA_, int2 q, float zP)
             o = a0 * (1.0 - t) + b0 * t;
     }
     // a thin near thing (a pole, a wire) passing between its places in A and B: both frames show the far background
-    const float z0 = min(meters(dA0), meters(rzB(r)));
     const bool thin = visA && visB && z0 > 15.0 && zP < z0 * 0.9;
-    // text that is not in the title's interface plane (subtitles): the place and at least three of its four neighbors
-    // 2 px away unchanged between A and B
+    // text that is not in the title's interface plane (subtitles, floating prompts, reticles):
+    // 1) classic 2px-radius static block (3 of 4 unchanged), OR
+    // 2) Allan V3 thin-stroke detector: pixel static (du < 5.0) while warped result strongly
+    //    disagrees with static color (> 20.0) and at least 2 of its 8 immediate 1px neighbors
+    //    are also static (preserves crisp 1-2px anti-aliased letter strokes without hitting flat sky/road).
     bool text_here = false;
     if (du < 2.5 && dot(m, m) > 4.0 && !thin)
     {
@@ -497,8 +518,28 @@ bool near_edge(bool inA_, int2 q, float zP)
         }
         text_here = ns >= 3;
     }
+    if (!text_here && du < 5.0 && dot(m, m) > 4.0 && !thin)
+    {
+        const float3 st = a0.rgb * (1.0 - t) + b0.rgb * t;
+        const float3 ds_o = abs(o.rgb - st);
+        if (max(ds_o.r, max(ds_o.g, ds_o.b)) > 20.0)
+        {
+            int ns1 = 0;
+            [unroll]
+            for (int dy = -1; dy <= 1; ++dy)
+                [unroll]
+                for (int dx = -1; dx <= 1; ++dx)
+                {
+                    if (dx == 0 && dy == 0)
+                        continue;
+                    const float3 dn = abs(fetch(frameA, p + int2(dx, dy)).rgb - fetch(frameB, p + int2(dx, dy)).rgb);
+                    ns1 += max(dn.r, max(dn.g, dn.b)) < 6.0 ? 1 : 0;
+                }
+            text_here = ns1 >= 2;
+        }
+    }
     if (text_here)
-        o = (a0 + b0) * 0.5;
+        o = a0 * (1.0 - t) + b0 * t;
     // overlays the vectors do not describe: both warped samples valid but clearly disagreeing while the same place
     // barely changed -> the same place
     else if (visA && visB && !thin)

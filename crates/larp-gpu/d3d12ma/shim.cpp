@@ -233,10 +233,15 @@ static const UINT64 SMALL_MOST = 128 << 10;
 // A host that cannot place on 4 KiB answers with the default alignment, with a size made larger so
 // that it can align the texture itself (vkd3d-proton, where the driver wants more), or with no
 // size: each leaves `desc` as it was.
-static bool on_4k(ID3D12Device* device, D3D12_RESOURCE_DESC* desc, D3D12_RESOURCE_ALLOCATION_INFO* whole) {
-    if (whole->SizeInBytes > SMALL_MOST || desc->Alignment != 0 || desc->SampleDesc.Count != 1 ||
+// LarpCity #455: allow 4 KiB placement on texture arrays and volumes too (not only
+// <= 128 KiB whole textures). Only pieces <= SMALL_MOST (128 KiB) enter the dedicated
+// 4 KiB pool (pool 2) so larger arrays do not fragment small streamed textures.
+static bool on_4k(ID3D12Device* device, D3D12_RESOURCE_DESC* desc, D3D12_RESOURCE_ALLOCATION_INFO* whole,
+                  UINT64 max_block) {
+    if (whole->SizeInBytes > max_block || desc->Alignment != 0 || desc->SampleDesc.Count != 1 ||
         desc->Layout != D3D12_TEXTURE_LAYOUT_UNKNOWN || desc->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER ||
-        (desc->Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)))
+        (desc->Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL |
+                        static_cast<D3D12_RESOURCE_FLAGS>(0x400))))
         return false;
     desc->Alignment = D3D12_SMALL_RESOURCE_PLACEMENT_ALIGNMENT;
     const D3D12_RESOURCE_ALLOCATION_INFO on = device->GetResourceAllocationInfo(0, 1, desc);
@@ -288,7 +293,7 @@ static TextureRequirements texture_requirements(Heaps* heaps, ID3D12Device* devi
     if (next.whole.SizeInBytes != UINT64_MAX) {
         auto small_desc = desc;
         next.small_info = next.whole;
-        next.has_small = on_4k(device, &small_desc, &next.small_info);
+        next.has_small = on_4k(device, &small_desc, &next.small_info, heaps->block);
         entry = next;
     }
     return next;
@@ -390,7 +395,7 @@ static HRESULT place(Heaps* heaps, ID3D12Device* device, const D3D12_RESOURCE_DE
     *how = 0;
     const int target = (desc->Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) != 0;
     if (info->SizeInBytes > heaps->block) return committed(heaps, device, desc, info, target, state, ledger, texture, how);
-    const int pool = target ? 1 : stays ? 3 : on_small ? 2 : 0;
+    const int pool = target ? 1 : stays ? 3 : (on_small && info->SizeInBytes <= SMALL_MOST) ? 2 : 0;
     D3D12MA::Allocation* piece = nullptr;
     D3D12MA::ALLOCATION_DESC in = {};
     in.Flags = texheap_fit() | D3D12MA::ALLOCATION_FLAG_NEVER_ALLOCATE;

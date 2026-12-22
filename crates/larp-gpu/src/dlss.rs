@@ -3479,6 +3479,29 @@ fn dispatch_recorded(ctx: &Context, desc: *const u8, title_list: This) -> u32 {
                 return;
             }
             code = FFX_OK;
+            let planes = [read(desc, 0x19C), read(desc, 0x1A0)];
+            let fov: f32 = read(desc, 0x1A4);
+            let depth_inverted = ctx.flags & FFX_DEPTH_INVERTED != 0;
+            let synced_view = if crate::dlssfg::wants_synced_camera() {
+                let captured = crate::rrhit::take_fg_camera(
+                    list,
+                    crate::resource::host_resource(depth),
+                    |camera| {
+                        crate::dlssfg::View::synced(
+                            camera,
+                            planes,
+                            fov,
+                            render,
+                            depth_inverted,
+                            camera_jitter,
+                        )
+                    },
+                );
+                crate::dlssfg::note_synced_camera(captured.is_some());
+                captured
+            } else {
+                None
+            };
             crate::dlssfg::dispatched(
                 list,
                 title_list,
@@ -3490,12 +3513,12 @@ fn dispatch_recorded(ctx: &Context, desc: *const u8, title_list: This) -> u32 {
                     vectors_scale: scale,
                     jitter,
                     reset,
-                    planes: [read(desc, 0x19C), read(desc, 0x1A0)],
-                    fov: read(desc, 0x1A4),
-                    depth_inverted: ctx.flags & FFX_DEPTH_INVERTED != 0,
+                    planes,
+                    fov,
+                    depth_inverted,
                     vectors_jittered: ctx.flags & FFX_MV_JITTERED != 0,
                     vectors_at_output: ctx.flags & FFX_DISPLAY_RESOLUTION_MV != 0,
-                    synced_view: None,
+                    synced_view,
                 },
             );
             if let Some(out_raw) = output(list, out) {

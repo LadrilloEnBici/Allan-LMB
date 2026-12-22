@@ -608,6 +608,29 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
             crate::dlss::note_fsr_reset(force_reset_gen);
         }
         code = ffx::OK;
+        // Allan V3: capture CBV-synced camera on FSR dispatches too when
+        // `LARP_FG_CAMERA=synced`, matching the DLSS dispatch path (fixes LMB #476).
+        let depth_inverted = ctx_flags & DEPTH_INVERTED != 0;
+        let synced_view = if crate::dlssfg::wants_synced_camera() {
+            let captured = crate::rrhit::take_fg_camera(
+                list,
+                crate::resource::host_resource(named[1]),
+                |camera| {
+                    crate::dlssfg::View::synced(
+                        camera,
+                        title.planes,
+                        title.fov,
+                        title.render,
+                        depth_inverted,
+                        title.jitter,
+                    )
+                },
+            );
+            crate::dlssfg::note_synced_camera(captured.is_some());
+            captured
+        } else {
+            None
+        };
         // The frame's depth, motion vectors and camera, for the frame
         // generated at its present.
         crate::dlssfg::dispatched(
@@ -623,10 +646,10 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
                 reset,
                 planes: title.planes,
                 fov: title.fov,
-                depth_inverted: ctx_flags & DEPTH_INVERTED != 0,
+                depth_inverted,
                 vectors_jittered: ctx_flags & MV_JITTERED != 0,
                 vectors_at_output: ctx_flags & DISPLAY_RESOLUTION_MV != 0,
-                synced_view: None,
+                synced_view,
             },
         );
         crate::cardzones::own(list, crate::cardzones::AFTER_UPSCALER);

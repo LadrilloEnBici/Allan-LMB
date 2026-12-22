@@ -2699,6 +2699,21 @@ extern "system" fn light_at_49b(a: usize, b: usize, c: usize, d: usize) -> u64 {
     result
 }
 
+/// Vodka #5123 (credit @Baboi2): replaces `0x15b62eb: call 0x359a320`
+/// (reflection ray lighting). Part B's wait at `0x15b6207` is skipped by
+/// `0x15b61f4` whenever no mirror is on screen, letting `REFLECTION_BLOCK`
+/// (`0x2F`) get rewritten mid-pass and causing night glass / distant window
+/// flicker. Waiting for `PAST_46` here keeps Part A / A2's bind strictly first.
+extern "system" fn light_at_62eb() -> u64 {
+    if TLS_LIGHT_ROLE.with(|cell| cell.get()) == 2 {
+        light_wait_past_46();
+    }
+    let base = LPT_BASE.load(Ordering::Relaxed);
+    // SAFETY: `base + 0x0359_A320` is the byte-verified target of `0x15b62eb`.
+    let f: extern "system" fn() -> u64 = unsafe { std::mem::transmute(base + 0x0359_A320) };
+    f()
+}
+
 /// Replaces `0x15b644a: call 0x369a50` (`Marker 0x4e`). In 2-way mode, Part B
 /// waits for `PART_A_DONE`; in 3-way mode, Part C syncs at `0x15b63b4` via
 /// `LARP_LIGHTING_3WAY_SYNC` (default `none`).
@@ -3229,6 +3244,7 @@ fn install_lpt_scheduler(s: &Subrender, base: usize, threads: usize) {
             const AT_48_OLD: [u8; 5] = [0xE8, 0x37, 0x3E, 0xDB, 0xFE];
             const AT_49_OLD: [u8; 5] = [0xE8, 0xE5, 0x3D, 0xDB, 0xFE];
             const AT_49B_OLD: [u8; 5] = [0xE8, 0x04, 0x23, 0xCE, 0x01];
+            const AT_62EB_OLD: [u8; 5] = [0xE8, 0x30, 0x40, 0xFE, 0x01];
             const AT_63B4_OLD: [u8; 5] = [0xE8, 0x27, 0xBF, 0xD1, 0x03];
             const AT_4E_OLD: [u8; 5] = [0xE8, 0x01, 0x36, 0xDB, 0xFE];
 
@@ -3240,6 +3256,14 @@ fn install_lpt_scheduler(s: &Subrender, base: usize, threads: usize) {
             match (&free_ok, h1, h2, h3, h4, h5) {
                 (Ok(()), Ok(()), Ok(()), Ok(()), Ok(()), Ok(())) => {
                     SPLIT_INSTALLED.store(true, Ordering::Release);
+                    match larp_loader::call_site(
+                        base + 0x015B_62EB,
+                        &AT_62EB_OLD,
+                        light_at_62eb as *const () as usize,
+                    ) {
+                        Ok(()) => tracing::info!("lighting split: reflection gate at 0x15b62eb installed (Vodka #5123 night-glass flicker fix)"),
+                        Err(e) => tracing::warn!("lighting split: reflection gate at 0x15b62eb not installed: {e:?}"),
+                    }
                     let h6 = larp_loader::call_site(base + 0x015B_5C14, &AT_48_OLD, light_at_48 as *const () as usize);
                     let h7 = larp_loader::call_site(base + 0x015B_63B4, &AT_63B4_OLD, larp_light_at_63b4 as *const () as usize);
                     if h6.is_ok() && h7.is_ok() {

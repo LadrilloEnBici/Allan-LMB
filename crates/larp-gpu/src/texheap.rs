@@ -957,7 +957,10 @@ pub(crate) fn texture(
     }
     if how & 4 != 0 {
         crate::cardmem::add(crate::cardmem::PLACED_SMALL, 1);
-        crate::cardmem::add(crate::cardmem::PLACED_SMALL_SAVED, saved);
+        // LarpCity #455: only pieces <= 128 KiB enter pool 2 (the dedicated 4 KiB pool).
+        if bytes <= 128 << 10 {
+            crate::cardmem::add(crate::cardmem::PLACED_SMALL_SAVED, saved);
+        }
     }
     crate::made::at("texture placed in a heap", bytes);
     // SAFETY: a reference the call gave us.

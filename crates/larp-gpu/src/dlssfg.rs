@@ -505,6 +505,23 @@ fn rate_policy() -> (TargetRate, u32) {
     })
 }
 
+/// Allan V3: controls whether `Of::Mvfg` runs on the HUD-less texture and
+/// stamps the unmoved interface back via `crate::mvfg::interface` (`PASS 7`)
+/// when the title composites its UI into the presented frame (`over.is_empty()`).
+/// Enabled by default; `LARP_MVFG_UI_SPLIT=0` opts out.
+fn mvfg_ui_split_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = !std::env::var("LARP_MVFG_UI_SPLIT").is_ok_and(|v| {
+            matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no")
+        });
+        if !on {
+            tracing::info!("MVFG frame generation: UI split disabled by LARP_MVFG_UI_SPLIT=0");
+        }
+        on
+    })
+}
+
 static DISPLAY_REVISION: AtomicU64 = AtomicU64::new(0);
 
 /// The presenting window moved or the display configuration changed.
@@ -2210,6 +2227,7 @@ struct Presenting {
     warp_earlier: Option<framewarp::Stamp>,
     warp_omega: [f64; 2],
     was_bare: bool,
+    was_mvfg_bare: bool,
     /// The next evaluation starts anew: the frame before it was not given
     /// to the feature.
     anew: bool,
@@ -2514,6 +2532,7 @@ impl Presenting {
             warp_earlier: None,
             warp_omega: [0.0; 2],
             was_bare: false,
+            was_mvfg_bare: false,
             anew: true,
             step: Duration::from_micros(33_333),
             failures: 0,
@@ -4401,7 +4420,9 @@ fn present_frame(
         ]
     };
     let was_bare = p.was_bare;
+    let was_mvfg_bare = p.was_mvfg_bare;
     let mut bare_used = false;
+    let mut mvfg_bare_used = false;
     let mut prepared = false;
     let mut reset = base_reset;
     let generated_slice = &pictures.generated[..each as usize];
@@ -4523,7 +4544,15 @@ fn present_frame(
                                 (a.Width, a.Height, a.Format) == (b.Width, b.Height, b.Format)
                             }
                         });
-                        let [right, up, forward, position] = view.axes();
+                        // Allan V3: FSR FG only uses camera axes (`right/up/forward/position`)
+                        // and never mixes clip-to-clip reprojection; prefer real `title_view`
+                        // over frozen origin `projection_only` if CBV sync missed (LMB #476).
+                        let fsr_view = if has_real_camera {
+                            &view
+                        } else {
+                            title_view.as_ref().unwrap_or(&view)
+                        };
+                        let [right, up, forward, position] = fsr_view.axes();
                         let frame = crate::fsrfg::Frame {
                             swap_chain,
                             depth: &inputs.copies.depth,
@@ -4557,10 +4586,32 @@ fn present_frame(
                         }
                     }
                     Of::Mvfg(context) => {
+                        // Allan V3: when the title composites its UI into the presented
+                        // picture (single-plane path, `hudless` captured before
+                        // INTERFACE_COMPOSITE), generate MVFG frames from the clean
+                        // HUD-less texture and stamp the unmoved interface back over
+                        // every generated frame (`crate::mvfg::interface`, PASS 7).
+                        let bare = (!bare_used && mvfg_ui_split_enabled())
+                            .then_some(hudless)
+                            .flatten()
+                            .filter(|h| {
+                                crate::mvfg::interface_ready() && {
+                                    let (a, b) = (h.GetDesc(), pictures.kept.GetDesc());
+                                    (a.Width, a.Height) == (b.Width, b.Height)
+                                        && crate::mvfg::read_format(a.Format)
+                                            == crate::mvfg::read_format(b.Format)
+                                }
+                            });
+                        mvfg_bare_used = bare.is_some();
+                        let mvfg_reset = reset || (mvfg_bare_used != was_mvfg_bare);
                         let frame = crate::mvfg::Frame {
                             depth: &inputs.copies.depth,
                             vectors: &inputs.copies.vectors,
-                            picture: if bare_used { hudless.unwrap_or(&pictures.kept) } else { &pictures.kept },
+                            picture: if bare_used {
+                                hudless.unwrap_or(&pictures.kept)
+                            } else {
+                                bare.unwrap_or(&pictures.kept)
+                            },
                             outputs: generated_slice,
                             size,
                             format,
@@ -4568,9 +4619,34 @@ fn present_frame(
                             vectors_scale: inputs.vectors_scale,
                             planes: inputs.planes,
                             depth_inverted: inputs.depth_inverted,
-                            reset,
+                            reset: mvfg_reset,
                         };
                         failure = context.generate(list, &frame).err();
+                        if let (false, None, Some(bare)) = (bare_used, &failure, bare) {
+                            if let Err(why) = crate::mvfg::interface(
+                                list,
+                                &pictures.kept,
+                                bare,
+                                generated_slice,
+                                size,
+                                format,
+                            ) {
+                                static SAID: AtomicBool = AtomicBool::new(false);
+                                if !SAID.swap(true, Relaxed) {
+                                    tracing::warn!(
+                                        "MVFG frame generation: the interface not put back ({why})"
+                                    );
+                                }
+                            } else {
+                                static ONCE: AtomicBool = AtomicBool::new(false);
+                                if !ONCE.swap(true, Relaxed) {
+                                    tracing::info!(
+                                        generated = generated_slice.len(),
+                                        "MVFG frame generation: UI separated via hudless + interface composite pass"
+                                    );
+                                }
+                            }
+                        }
                     }
                 }
                 let to_show: Vec<_> = generated_slice
@@ -4637,6 +4713,7 @@ fn present_frame(
     let ran = run_outcome.submitted();
     p.warp = warp;
     p.was_bare = ran && bare_used;
+    p.was_mvfg_bare = ran && mvfg_bare_used;
     let warp_batch = (ran && prepared)
         .then_some(warp_camera)
         .flatten()
