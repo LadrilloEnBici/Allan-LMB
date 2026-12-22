@@ -6120,11 +6120,52 @@ impl State {
 
     /// The bound heap holding `handle`.
     fn heap_of(&self, handle: u64) -> Option<&'static crate::descriptor::Heap> {
+        self.heap_index(handle).map(|(heap, _)| heap)
+    }
+
+    /// Keep the index that established which bound heap owns the handle (Vodka #5000).
+    fn heap_index(&self, handle: u64) -> Option<(&'static crate::descriptor::Heap, u32)> {
         self.heaps
             .iter()
             .filter(|&&h| h != 0)
             .map(|&h| crate::descriptor::heap(h as This))
-            .find(|h| h.index(handle).is_some())
+            .find_map(|h| h.index(handle).map(|index| (h, index)))
+    }
+
+    /// The cache lives for one table walk under unchanged heap bindings.
+    /// List entries fall back by handle. Without lists, the table base
+    /// must select a sampler heap on a miss. Cache the heap alone so every
+    /// entry still checks the live descriptor and the host slot limit (Vodka #5000).
+    #[cfg(any(test, not(feature = "diagnostics")))]
+    #[inline]
+    fn sampler_slot<'a, H>(
+        &'a self,
+        cached: &mut Option<(&'a crate::descriptor::Heap, &'a H)>,
+        handle: u64,
+        base: Option<u64>,
+        host: impl FnOnce(&'a crate::descriptor::Heap) -> Option<&'a H>,
+    ) -> Option<(&'a H, u32)> {
+        if let Some((heap, host)) = *cached
+            && let Some(index) = heap.index(handle)
+        {
+            return Some((host, index));
+        }
+        if let Some(table) = base {
+            let heap = self.heap_of(table)?;
+            if !heap.samplers() {
+                return None;
+            }
+            let host = host(heap)?;
+            // set_heaps puts the only bound sampler heap in slot 1.
+            *cached = Some((heap, host));
+            return Some((host, heap.index(handle)?));
+        }
+        let (heap, index) = self.heap_index(handle)?;
+        let host = host(heap)?;
+        if std::ptr::from_ref(heap) as usize == self.heaps[1] {
+            *cached = Some((heap, host));
+        }
+        Some((host, index))
     }
 
     /// Brings the host list up to date for a draw; false if the draw cannot
@@ -9693,6 +9734,7 @@ impl State {
     /// The host slot of the title's slot that the table entry `u` names,
     /// made from the title's record, and the memory of its view made
     /// readable for the draw.
+    #[cfg(feature = "diagnostics")]
     fn table_entry(
         &self,
         list: &HostList,
@@ -9730,6 +9772,7 @@ impl State {
 
     /// Whether the table entry `u` names lies at or past the host heap's
     /// count: the title's slot there has no host slot of its own.
+    #[allow(dead_code)]
     fn past_host(&self, u: &UsedResource, compute: bool) -> bool {
         let Some(&Root::Table(table)) = self.roots_ref(compute).get(usize::from(u.slot)) else {
             return false;
@@ -9742,6 +9785,46 @@ impl State {
             return false;
         };
         index >= host.count()
+    }
+
+    /// The plan groups entries by root slot. The caller already looked up
+    /// the table these entries share. An offset can reach another heap,
+    /// so fall back to looking up the individual handle on a cache miss (Vodka #5000).
+    fn mirror_sampler_used(
+        &self,
+        list: &HostList,
+        used: &[UsedResource],
+        compute: bool,
+        table: u64,
+        writes: TableWrites<'_>,
+    ) {
+        #[cfg(not(feature = "diagnostics"))]
+        {
+            let _ = compute;
+            let mut cached = None;
+            for u in used {
+                let handle = table + u64::from(u.table_offset_dwords) * 4;
+                if let Some((host, index)) =
+                    self.sampler_slot(&mut cached, handle, None, crate::descriptor::Heap::host)
+                    && index < host.count()
+                {
+                    if cached.is_some_and(|(h, _)| h.index(handle).is_some()) {
+                        host.mirror_sampler_fast(index, handle);
+                    } else if let Some(view) = host.mirror(index, handle, true) {
+                        readable(list, u.kind, &view, None, writes.at(u.table_offset_dwords / 8, u.kind));
+                    }
+                }
+            }
+        }
+        #[cfg(feature = "diagnostics")]
+        {
+            let _ = table;
+            for u in used {
+                if !self.past_host(u, compute) {
+                    self.table_entry(list, u, compute, writes);
+                }
+            }
+        }
     }
 
     /// For a stage that reads no table through lists: the host slots of
@@ -9760,14 +9843,43 @@ impl State {
             use crate::descriptor::host::drawstat;
             drawstat::span(drawstat::TABLES, drawstat::TABLES_T)
         };
-        let use_provenance = crate::perf_flags::store_provenance();
-        for (u, index) in &plan.table_used {
-            let Some(&Root::Table(table)) = self.roots_ref(compute).get(usize::from(u.slot)) else {
-                continue;
-            };
-            if self.heap_of(table).is_some_and(|h| h.samplers()) && !self.past_host(u, compute) {
-                let writes = TableWrites::from_plan(&plan.tables[*index], use_provenance);
-                self.table_entry(list, u, compute, writes);
+        #[cfg(not(feature = "diagnostics"))]
+        {
+            let _ = list;
+            if plan.table_used.is_empty() || self.heaps[1] == 0 {
+                return;
+            }
+            let mut cached = None;
+            let roots = self.roots_ref(compute);
+            for (u, _) in &plan.table_used {
+                let Some(&Root::Table(table)) = roots.get(usize::from(u.slot)) else {
+                    continue;
+                };
+                let handle = table + u64::from(u.table_offset_dwords) * 4;
+                let Some((host, index)) = self.sampler_slot(
+                    &mut cached,
+                    handle,
+                    Some(table),
+                    crate::descriptor::Heap::host,
+                ) else {
+                    continue;
+                };
+                if index < host.count() {
+                    host.mirror_sampler_fast(index, handle);
+                }
+            }
+        }
+        #[cfg(feature = "diagnostics")]
+        {
+            let use_provenance = crate::perf_flags::store_provenance();
+            for (u, index) in &plan.table_used {
+                let Some(&Root::Table(table)) = self.roots_ref(compute).get(usize::from(u.slot)) else {
+                    continue;
+                };
+                if self.heap_of(table).is_some_and(|h| h.samplers()) && !self.past_host(u, compute) {
+                    let writes = TableWrites::from_plan(&plan.tables[*index], use_provenance);
+                    self.table_entry(list, u, compute, writes);
+                }
             }
         }
     }
@@ -10580,11 +10692,7 @@ impl State {
             // is a sampler heap: the table is of the view heap exactly
             // when it lies in it.)
             let Some(first) = heap.index(table) else {
-                for u in &table_plan.used {
-                    if !self.past_host(u, compute) {
-                        self.table_entry(list, u, compute, writes);
-                    }
-                }
+                self.mirror_sampler_used(list, &table_plan.used, compute, table, writes);
                 continue;
             };
             #[cfg(feature = "diagnostics")]
@@ -18371,5 +18479,75 @@ mod nvapi_views_tests {
         assert_eq!(own[s1 + 4], patched_slot);
         table1[4] = patched_slot;
         assert_eq!(&own[s1..s1 + l1], &table1[..]);
+    }
+
+    #[test]
+    fn sampler_lookup_rechecks_handles_and_preserves_the_cached_heap_on_a_miss() {
+        let views = crate::descriptor::test_view_heap();
+        let samplers = crate::descriptor::test_sampler_heap(2048, 32);
+        let mut state = Box::<State>::default();
+        state.set_heaps(&[
+            std::ptr::from_ref(samplers.as_ref()).cast(),
+            std::ptr::from_ref(views.as_ref()).cast(),
+        ]);
+        let mut cached = None;
+        // A failed host lookup must be retried.
+        assert_eq!(state.sampler_slot(&mut cached, 2048, None, |_| None), None);
+        assert!(cached.is_none());
+        assert_eq!(
+            state.sampler_slot(&mut cached, 2064, None, |_| Some(&1)),
+            Some((&1, 1))
+        );
+        assert_eq!(
+            state.sampler_slot(&mut cached, 2096, None, |_| panic!()),
+            Some((&1, 3))
+        );
+        // An offset into another heap uses that heap for this entry alone.
+        assert_eq!(
+            state.sampler_slot(&mut cached, 64, None, |_| Some(&2)),
+            Some((&2, 2))
+        );
+        assert_eq!(
+            state.sampler_slot(&mut cached, 2560, None, |_| panic!()),
+            None
+        );
+        assert_eq!(
+            state.sampler_slot(&mut cached, 2559, None, |_| panic!()),
+            Some((&1, 31))
+        );
+    }
+
+    #[test]
+    fn sampler_lookup_distinguishes_the_table_base_from_the_entry() {
+        let views = crate::descriptor::test_view_heap();
+        let samplers = crate::descriptor::test_sampler_heap(512, 32);
+        let mut state = Box::<State>::default();
+        state.set_heaps(&[
+            std::ptr::from_ref(views.as_ref()).cast(),
+            std::ptr::from_ref(samplers.as_ref()).cast(),
+        ]);
+        let mut cached = None;
+        // The first bound heap wins an overlap. Direct tables reject a view base.
+        assert_eq!(
+            state.sampler_slot(&mut cached, 544, Some(512), |_| panic!()),
+            None
+        );
+        assert_eq!(
+            state.sampler_slot(&mut cached, 544, None, |_| Some(&2)),
+            Some((&2, 17))
+        );
+        assert!(cached.is_none());
+        // Rebind just the sampler heap. Even an out-of-range first offset
+        // caches the heap found by the table base, as in the uncached walk.
+        state.set_heaps(&[std::ptr::from_ref(samplers.as_ref()).cast()]);
+        let mut cached = None;
+        assert_eq!(
+            state.sampler_slot(&mut cached, 1024, Some(512), |_| Some(&1)),
+            None
+        );
+        assert_eq!(
+            state.sampler_slot(&mut cached, 544, Some(512), |_| panic!()),
+            Some((&1, 2))
+        );
     }
 }

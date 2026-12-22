@@ -774,6 +774,97 @@ impl Flights {
 
 }
 
+/// Stack-backed interval list (`<= 4` intervals inline without heap allocation;
+/// spills to a `Vec` only on heavily fragmented overlap).
+enum SmallParts {
+    Inline { buf: [(usize, usize); 4], len: usize },
+    Spill(Vec<(usize, usize)>),
+}
+
+impl SmallParts {
+    fn new() -> Self {
+        Self::Inline { buf: [(0, 0); 4], len: 0 }
+    }
+
+    fn with_capacity(cap: usize) -> Self {
+        if cap <= 4 {
+            Self::new()
+        } else {
+            Self::Spill(Vec::with_capacity(cap))
+        }
+    }
+
+    fn push(&mut self, item: (usize, usize)) {
+        match self {
+            Self::Inline { buf, len } if *len < 4 => {
+                buf[*len] = item;
+                *len += 1;
+            }
+            Self::Inline { buf, len } => {
+                let mut v = Vec::with_capacity(*len + 4);
+                v.extend_from_slice(&buf[..*len]);
+                v.push(item);
+                *self = Self::Spill(v);
+            }
+            Self::Spill(v) => v.push(item),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Inline { len, .. } => *len,
+            Self::Spill(v) => v.len(),
+        }
+    }
+
+    fn as_slice(&self) -> &[(usize, usize)] {
+        match self {
+            Self::Inline { buf, len } => &buf[..*len],
+            Self::Spill(v) => v.as_slice(),
+        }
+    }
+}
+
+/// Subtracts `covered` intervals from `span`, returning the remaining
+/// half-open sub-spans on the stack for the common case (`<= 4` pieces, Vodka #5350).
+fn uncovered_parts(
+    span: (usize, usize),
+    covered: impl IntoIterator<Item = (usize, usize)>,
+) -> SmallParts {
+    let mut parts = SmallParts::new();
+    if span.0 >= span.1 {
+        return parts;
+    }
+    parts.push(span);
+    for (a, e) in covered {
+        if a >= e {
+            continue;
+        }
+        let mut rest = SmallParts::with_capacity(parts.len() + 1);
+        for &(from, to) in parts.as_slice() {
+            if e <= from || a >= to {
+                rest.push((from, to));
+                continue;
+            }
+            if from < a {
+                rest.push((from, a));
+            }
+            if e < to {
+                rest.push((e, to));
+            }
+        }
+        parts = rest;
+        if parts.is_empty() {
+            break;
+        }
+    }
+    parts
+}
+
 /// The merge of what the card wrote in a stretch of a copy. `now` is what
 /// the card's memory holds there, read once; `was` is the copy's reference
 /// for the stretch (its snapshot, or the CPU's side of a copy in the card's
@@ -3025,31 +3116,23 @@ impl Shadow {
         // The parts no declared range holds yet: their bytes are taken now,
         // just after the range's refresh (a part declared earlier has not
         // been refreshed since, and keeps the bytes taken then).
-        let mut parts = vec![self.inside(address, len)];
-        for &(a, e) in pending.iter() {
-            // (Most declared ranges lie elsewhere in the copy. A closed
-            // range has no bytes in the snapshot.)
-            if e <= address || a >= address + len || (a, e) == range || pending.closed(&(a, e)) {
-                continue;
-            }
-            let (a, e) = self.inside(a, e - a);
-            let mut rest = Vec::with_capacity(parts.len() + 1);
-            for (from, to) in parts {
-                if e <= from || a >= to {
-                    rest.push((from, to));
-                    continue;
+        let parts = uncovered_parts(
+            self.inside(address, len),
+            pending.iter().filter_map(|&(a, e)| {
+                // (Most declared ranges lie elsewhere in the copy. A closed
+                // range has no bytes in the snapshot.)
+                if e <= address || a >= address + len || (a, e) == range || pending.closed(&(a, e)) {
+                    None
+                } else {
+                    Some(self.inside(a, e - a))
                 }
-                if from < a {
-                    rest.push((from, a));
-                }
-                if e < to {
-                    rest.push((e, to));
-                }
-            }
-            parts = rest;
-        }
+            }),
+        );
         pending.push(range);
-        let taken: usize = parts.iter().map(|&(from, to)| to.saturating_sub(from)).sum();
+        let taken: usize = parts.as_slice().iter().map(|&(from, to)| to.saturating_sub(from)).sum();
+        if taken == 0 {
+            return;
+        }
         BACK_CLASS[usize::from(!self.window)].fetch_add(taken as u64, Ordering::Relaxed);
         if self.mapped {
             mapped_read(0, taken);
@@ -3075,7 +3158,14 @@ impl Shadow {
         SNAP_STATS[10].fetch_add(taken as u64, Ordering::Relaxed);
         let mut snaps = SNAPS.lock().unwrap_or_else(|e| e.into_inner());
         let data = self.data as usize;
-        snaps.extend(parts.into_iter().filter(|&(from, to)| from < to).map(|(from, to)| (data + from, at + from, to - from)));
+        snaps.extend(
+            parts
+                .as_slice()
+                .iter()
+                .copied()
+                .filter(|&(from, to)| from < to)
+                .map(|(from, to)| (data + from, at + from, to - from)),
+        );
     }
 
     /// After the submission ran: copies the bytes its shaders wrote back
@@ -7736,5 +7826,27 @@ mod zero_frame_alloc_shadow_tests {
         assert_eq!(&spilled2[..8], &ask[4..12]);
         assert_eq!(spilled2[8], (9999, 10064));
         assert_eq!(flights.0.get(&(9000, 9064)).copied(), Some((1, 1)));
+    }
+
+    #[test]
+    fn uncovered_parts_matches_exact_interval_subtraction() {
+        assert!(uncovered_parts((10, 10), [(0, 20)]).is_empty());
+        assert!(uncovered_parts((20, 10), []).is_empty());
+        assert_eq!(uncovered_parts((10, 50), []).as_slice(), &[(10, 50)]);
+        assert_eq!(uncovered_parts((10, 50), [(0, 10), (50, 80)]).as_slice(), &[(10, 50)]);
+        assert!(uncovered_parts((10, 50), [(0, 30), (30, 60)]).is_empty());
+        assert_eq!(
+            uncovered_parts((10, 50), [(20, 30), (35, 45)]).as_slice(),
+            &[(10, 20), (30, 35), (45, 50)]
+        );
+        assert_eq!(
+            uncovered_parts((10, 50), [(5, 20), (40, 60), (25, 25)]).as_slice(),
+            &[(20, 40)]
+        );
+        // More than 4 surviving intervals spill cleanly from inline storage.
+        assert_eq!(
+            uncovered_parts((0, 100), [(10, 20), (30, 40), (50, 60), (70, 80)]).as_slice(),
+            &[(0, 10), (20, 30), (40, 50), (60, 70), (80, 100)]
+        );
     }
 }

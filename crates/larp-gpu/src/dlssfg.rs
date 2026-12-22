@@ -79,6 +79,7 @@
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::{Acquire, Relaxed, Release}};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Once, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -2044,6 +2045,55 @@ struct Feature {
     made_for: Made,
 }
 
+/// Something made for `K` on a thread of its own. The title's thread that
+/// presents asks for it, and the driver can take as long to answer as the
+/// title's watchdog allows (Vodka #2043).
+struct Behind<K, T> {
+    made_for: K,
+    from: Receiver<Option<T>>,
+}
+
+impl<K: Copy + PartialEq, T: Send + 'static> Behind<K, T> {
+    /// What `make` made for `wanted`, kept in `slot` until then: the first
+    /// call starts it, and none waits for it. `Some(None)` if it failed.
+    /// One is made at a time: what is under way for something else is let
+    /// finish, and dropped on the worker thread before making its replacement.
+    fn poll(
+        slot: &mut Option<Self>,
+        wanted: K,
+        make: impl FnOnce() -> Option<T> + Send + 'static,
+    ) -> Option<Option<T>> {
+        let stale = if let Some(under_way) = slot {
+            let made = match under_way.from.try_recv() {
+                Ok(made) => made,
+                Err(TryRecvError::Empty) => return None,
+                Err(TryRecvError::Disconnected) => None,
+            };
+            let for_this = under_way.made_for == wanted;
+            *slot = None;
+            if for_this {
+                return Some(made);
+            }
+            made
+        } else {
+            None
+        };
+        let (send, from) = mpsc::channel();
+        // Nobody may be there to take it any more: it is dropped then.
+        let work = move || {
+            // Destroy the unused context on the worker before creating its replacement.
+            drop(stale);
+            let _ = send.send(make());
+        };
+        if let Err(error) = std::thread::Builder::new().name("larp-fg-context".into()).spawn(work) {
+            tracing::error!(%error, "frame generation: no thread to make its context on");
+            return Some(None);
+        }
+        *slot = Some(Behind { made_for: wanted, from });
+        None
+    }
+}
+
 enum Of {
     Ngx(NgxFeature),
     Fsr(crate::fsrfg::Context),
@@ -2205,6 +2255,8 @@ struct Presenting {
     next_slot: usize,
     cadence: Cadence,
     feature: Option<Arc<Feature>>,
+    /// The non-NGX feature being made on a worker thread, if one is (Vodka #2043).
+    making: Option<Behind<Made, Feature>>,
     /// What a feature that could not be made was asked for: not asked again.
     refused: Option<Made>,
     retiring: Vec<(u64, u64, Box<dyn std::any::Any + Send>)>,
@@ -2517,6 +2569,7 @@ impl Presenting {
             next_slot: 0,
             cadence: Cadence::default(),
             feature: None,
+            making: None,
             refused: None,
             retiring: Vec::new(),
             waiting: VecDeque::new(),
@@ -3201,20 +3254,17 @@ fn pictures_vram_bytes(p: &Pictures) -> u64 {
     pic_bytes.saturating_add(over_bytes)
 }
 
-/// Makes the feature `made` names (NGX's on `list`).
+/// Makes a non-NGX feature (`FSR` / `Ditto` / `MVFG`) off the present thread;
+/// serialized so off-and-on toggling never creates two contexts concurrently (Vodka #2043).
 #[inline(never)]
-fn make_feature(list: &ID3D12GraphicsCommandList, made: Made) -> Result<Feature, MakeFailed> {
+fn make_feature_off_list(made: Made) -> Result<Feature, MakeFailed> {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _turn = held(&ONE_AT_A_TIME);
     let _zone = larp_tracy::zone!("frame generation: make the feature");
     let (picture, render) = (made.picture, made.render);
-    // (What the feature takes of the card is in no pool of the account:
-    // the system's figures around its making say it.)
     let host = crate::host::host();
     let before = host.map_or([None; 2], |host| host.feature_video_memory());
-    let local_vram_before = host
-        .and_then(|h| h.video_memory_segments()[0])
-        .map(|s| s[1]);
     let of = match made.generator {
-        Generator::Dlss => make_ngx(list, picture, render).map(Of::Ngx),
         generator @ (Generator::Fsr | Generator::Ditto) => match crate::fsrfg::Context::make(
             generator.library(),
             [picture.0, picture.1],
@@ -3245,28 +3295,14 @@ fn make_feature(list: &ID3D12GraphicsCommandList, made: Made) -> Result<Feature,
                 Err(MakeFailed::Refused)
             }
         },
+        Generator::Dlss => Err(MakeFailed::Refused),
     };
     if let Some(host) = host {
         host.log_feature_video_memory("frame_generation", before);
     }
     let of = of?;
-    if matches!(&of, Of::Ngx(_)) {
-        let local_vram_after = host
-            .and_then(|h| h.video_memory_segments()[0])
-            .map(|s| s[1]);
-        let measured = local_vram_before
-            .zip(local_vram_after)
-            .map_or(0, |(b, a)| a.saturating_sub(b));
-        NGX_FEATURE_VRAM_BYTES.store(measured, Relaxed);
-    }
     FEATURES[made.generator.index()].fetch_add(1, Relaxed);
     match &of {
-        Of::Ngx(_) => tracing::info!(
-            picture = format_args!("{}x{} format {}", picture.0, picture.1, picture.2),
-            render = format_args!("{}x{}", render[0], render[1]),
-            generated_each = generated_each(),
-            "DLSS frame generation: feature made"
-        ),
         Of::Fsr(context) => {
             if made.generator == Generator::Fsr {
                 *held(&FSR_RUNS) = Some(context.provider.clone());
@@ -3288,7 +3324,45 @@ fn make_feature(list: &ID3D12GraphicsCommandList, made: Made) -> Result<Feature,
             generated_each = generated_each(),
             "MVFG frame generation: context made"
         ),
+        Of::Ngx(_) => {}
     }
+    Ok(Feature { of, made_for: made })
+}
+
+/// Makes the feature `made` names (NGX's on `list`).
+#[inline(never)]
+fn make_feature(list: &ID3D12GraphicsCommandList, made: Made) -> Result<Feature, MakeFailed> {
+    if made.generator != Generator::Dlss {
+        return make_feature_off_list(made);
+    }
+    let _zone = larp_tracy::zone!("frame generation: make the feature");
+    let (picture, render) = (made.picture, made.render);
+    // (What the feature takes of the card is in no pool of the account:
+    // the system's figures around its making say it.)
+    let host = crate::host::host();
+    let before = host.map_or([None; 2], |host| host.feature_video_memory());
+    let local_vram_before = host
+        .and_then(|h| h.video_memory_segments()[0])
+        .map(|s| s[1]);
+    let of = make_ngx(list, picture, render).map(Of::Ngx);
+    if let Some(host) = host {
+        host.log_feature_video_memory("frame_generation", before);
+    }
+    let of = of?;
+    let local_vram_after = host
+        .and_then(|h| h.video_memory_segments()[0])
+        .map(|s| s[1]);
+    let measured = local_vram_before
+        .zip(local_vram_after)
+        .map_or(0, |(b, a)| a.saturating_sub(b));
+    NGX_FEATURE_VRAM_BYTES.store(measured, Relaxed);
+    FEATURES[made.generator.index()].fetch_add(1, Relaxed);
+    tracing::info!(
+        picture = format_args!("{}x{} format {}", picture.0, picture.1, picture.2),
+        render = format_args!("{}x{}", render[0], render[1]),
+        generated_each = generated_each(),
+        "DLSS frame generation: feature made"
+    );
     Ok(Feature { of, made_for: made })
 }
 
@@ -4392,6 +4466,40 @@ fn present_frame(
             p.quarantined_objects.push(Box::new(old));
         }
     }
+    let mut bg_feature_just_made = false;
+    if each == 0 || wanted.generator == Generator::Dlss {
+        p.making = None;
+    } else if feature.is_none() {
+        // Build FSR / Ditto / MVFG context on a worker thread so the title's
+        // present thread never stalls or triggers its watchdog (Vodka #2043).
+        match Behind::poll(&mut p.making, wanted, move || make_feature_off_list(wanted).ok()) {
+            None => {
+                p.warp = warp;
+                let out = aside(p, &STEPPED_ASIDE);
+                let paused = p.paused_no_inputs;
+                drop(presenting);
+                maybe_emit_native_fg_state(generator, asked_raw, each, paused, pic_bytes);
+                return out;
+            }
+            Some(None) => {
+                p.warp = warp;
+                remember_refusal(&mut p.refused, wanted, MakeFailed::Refused);
+                let out = aside(p, failed);
+                let paused = p.paused_no_inputs;
+                drop(presenting);
+                maybe_emit_native_fg_state(generator, asked_raw, each, paused, pic_bytes);
+                return out;
+            }
+            Some(Some(new)) => {
+                let new = Arc::new(new);
+                if let Some(old) = p.feature.replace(new.clone()) {
+                    p.retire(Box::new(old));
+                }
+                feature = Some(new);
+                bg_feature_just_made = true;
+            }
+        }
+    }
     let mut made = None;
     // Why the generation failed, if it did.
     let mut failure: Option<String> = None;
@@ -4424,7 +4532,7 @@ fn present_frame(
     let mut bare_used = false;
     let mut mvfg_bare_used = false;
     let mut prepared = false;
-    let mut reset = base_reset;
+    let mut reset = base_reset || bg_feature_just_made;
     let generated_slice = &pictures.generated[..each as usize];
     let mut burst_copy: Option<crate::bug_bundle::BurstCopy> = None;
     let mut mvf_ticket: Option<crate::mv_flicker::PresentTicket> = None;
@@ -5278,8 +5386,9 @@ fn inputs_gap() -> bool {
 static SL_EARLIER: Mutex<Option<(View, bool)>> = Mutex::new(None);
 
 struct PresentViews {
-    /// View passed to Frame Generation (projection-only by default, or the
-    /// title's real camera when `LARP_FG_CAMERA=real`).
+    /// View passed to Frame Generation (projection-only by default, the
+    /// title's real camera when `LARP_FG_CAMERA=real`, or the GPU-synced
+    /// camera when `synced`, which falls back to the title's camera on a miss).
     fg_view: View,
     /// True iff `fg_view` came from the title's real camera record.
     has_real_camera: bool,
@@ -5316,7 +5425,10 @@ impl FgCameraMode {
     fn view(self, gpu: Option<View>, cpu: impl FnOnce() -> Option<View>) -> Option<View> {
         match self {
             Self::Projection => None,
-            Self::Synced => gpu,
+            // A missed GPU camera capture falls back to the title's CPU camera:
+            // a projection fallback would change the camera kind and reset the
+            // generator's history, which shows as pacing hitches even at high FPS.
+            Self::Synced => gpu.or_else(cpu),
             Self::Real => cpu(),
         }
     }
@@ -5558,7 +5670,14 @@ mod camera_math_tests {
         }
         assert!(View::synced(&camera, planes, 1.0, render, true, [0.25, 0.0]).is_none());
 
-        let missing = select_present_views(Some(previous), None, || Some(projection), FgCameraMode::Synced).unwrap();
+        // A missed GPU capture keeps the title's camera and history instead of
+        // dropping to projection and resetting the generator.
+        let missed = select_present_views(Some(previous), None, || Some(projection), FgCameraMode::Synced).unwrap();
+        assert!(missed.has_real_camera);
+        assert_eq!(missed.fg_view.axes(), previous.axes());
+        assert!(super::eligible_streamline_earlier(Some((current, true)), missed.has_real_camera, false).is_some());
+        // Only with neither camera does projection bring the single reset.
+        let missing = select_present_views(None, None, || Some(projection), FgCameraMode::Synced).unwrap();
         assert!(!missing.has_real_camera);
         assert_eq!(missing.fg_view.axes(), projection.axes());
         let earlier = super::eligible_streamline_earlier(Some((current, true)), missing.has_real_camera, false);
@@ -6821,6 +6940,70 @@ mod resize_drain_tests {
         note_watchdog_submitted_reset(false);
         assert!(take_watchdog_reset());
         assert!(!take_watchdog_reset());
+    }
+
+    #[test]
+    fn a_slow_context_is_made_behind_and_never_waited_for() {
+        use super::{Behind, mpsc};
+        use std::time::Duration;
+        let (release, held) = mpsc::channel::<()>();
+        let mut slot = None;
+        // A driver that answers only once the caller has gone on: a caller
+        // that waited for it would be handed `None`.
+        let slow = move || held.recv_timeout(Duration::from_secs(5)).is_ok().then_some(7);
+        assert_eq!(Behind::poll(&mut slot, 1, slow), None, "nothing is made yet");
+        // Asked again meanwhile, also for something else: not made twice.
+        assert_eq!(Behind::poll(&mut slot, 1, || panic!("made twice")), None);
+        assert_eq!(Behind::poll(&mut slot, 2, || panic!("two at once")), None);
+        release.send(()).unwrap();
+        let until_made = |slot: &mut Option<Behind<i32, i32>>, wanted| {
+            (0..5000).find_map(|_| {
+                std::thread::sleep(Duration::from_millis(1));
+                Behind::poll(slot, wanted, move || Some(wanted * 10))
+            })
+        };
+        assert_eq!(until_made(&mut slot, 1), Some(Some(7)), "the first caller waited");
+        assert!(slot.is_none());
+        // What was made for another size is dropped, and the one wanted made.
+        assert_eq!(Behind::poll(&mut slot, 3, || Some(30)), None);
+        assert_eq!(until_made(&mut slot, 4), Some(Some(40)));
+        // A failure is said too.
+        assert_eq!(Behind::poll(&mut slot, 5, || None), None);
+        let failed = (0..5000).find_map(|_| {
+            std::thread::sleep(Duration::from_millis(1));
+            Behind::poll(&mut slot, 5, || panic!("made twice"))
+        });
+        assert_eq!(failed, Some(None));
+    }
+
+    #[test]
+    fn stale_context_is_destroyed_on_the_worker_before_replacement() {
+        use super::{Behind, mpsc};
+        use std::{thread, time::Duration};
+
+        struct Trace(mpsc::Sender<(&'static str, thread::ThreadId)>);
+
+        impl Drop for Trace {
+            fn drop(&mut self) {
+                let _ = self.0.send(("destroy", thread::current().id()));
+            }
+        }
+
+        let (events, observed) = mpsc::channel();
+        let (send, from) = mpsc::channel();
+        assert!(send.send(Some(Trace(events.clone()))).is_ok());
+        let mut slot = Some(Behind { made_for: 1, from });
+        assert!(
+            Behind::poll(&mut slot, 2, move || {
+                events.send(("create", thread::current().id())).unwrap();
+                None
+            })
+            .is_none()
+        );
+        let (destroy, worker) = observed.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(destroy, "destroy");
+        assert_ne!(worker, thread::current().id());
+        assert_eq!(observed.recv_timeout(Duration::from_secs(5)).unwrap(), ("create", worker));
     }
 }
 

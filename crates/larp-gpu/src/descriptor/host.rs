@@ -2986,6 +2986,29 @@ impl HostHeap {
         self.mirror_by(index, handle, if for_draw { By::Draw } else { By::Write })
     }
 
+    /// Lock-free draw-time fast path for sampler slots: avoids view-table lookup
+    /// and `View` clone when the slot already matches the title's record key
+    /// (Vodka #5000).
+    #[cfg(not(feature = "diagnostics"))]
+    #[inline]
+    pub(crate) fn mirror_sampler_fast(&self, index: u32, handle: u64) {
+        if index >= self.count {
+            return;
+        }
+        if v2_fast::enabled() {
+            use std::sync::atomic::Ordering::Acquire;
+            let prev_made = self.made[index as usize].load(Acquire);
+            if prev_made != 0 && prev_made != REMADE_AWAY {
+                let [tag, i, generation] = super::read_record::<3>(handle);
+                let key = u64::from(generation) << 32 | u64::from(i);
+                if tag == VIEW_TAG && prev_made == key {
+                    return;
+                }
+            }
+        }
+        let _ = self.mirror(index, handle, true);
+    }
+
     /// Makes host slot `index` from the record the title has at `handle`
     /// if it changed since, and returns the view recorded there. Buffer
     /// views are made only for draws ([`By::Draw`]), which also copy their
