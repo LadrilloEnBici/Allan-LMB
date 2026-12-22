@@ -65,8 +65,8 @@ fn pixel(a: &AppState, x: f32, y: f32) -> [u8; 4] {
 
 fn tab_active(a: &AppState, i: usize) -> bool {
     let r = paint::tab_rects(0., 0.)[i];
-    let [red, green, _, _] = pixel(a, r.x + 8., r.y + r.h * 0.5);
-    green > 200 && red < 160
+    let [red, green, blue, _] = pixel(a, r.x + r.w * 0.5, r.y + 4.);
+    red > 200 && blue > 140 && green < 180
 }
 
 struct Fake {

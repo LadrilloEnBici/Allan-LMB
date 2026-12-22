@@ -437,8 +437,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 info.ptMaxTrackSize.x = info.ptMaxTrackSize.x.max(1400 * scale / 96);
                 info.ptMaxTrackSize.y = info.ptMaxTrackSize.y.max(920 * scale / 96);
                 info.ptMinTrackSize = POINT {
-                    x: (1024 * scale / 96).min(area.right - area.left),
-                    y: (680 * scale / 96).min(area.bottom - area.top),
+                    x: (920 * scale / 96).min(area.right - area.left),
+                    y: (600 * scale / 96).min(area.bottom - area.top),
                 };
                 LRESULT(0)
             }
@@ -497,8 +497,8 @@ impl Surface {
             let _ = RegisterClassW(&wc);
             let dpi = GetDpiForSystem() as i32;
             let mut r = RECT {
-                right: 1280 * dpi / 96,
-                bottom: 800 * dpi / 96,
+                right: 1100 * dpi / 96,
+                bottom: 690 * dpi / 96,
                 ..Default::default()
             };
             AdjustWindowRectExForDpi(
@@ -516,7 +516,7 @@ impl Surface {
             let hwnd = CreateWindowExW(
                 WINDOW_EX_STYLE(0),
                 class,
-                w!("LMB Launcher"),
+                w!("Allan V3 · LMB Launcher"),
                 WS_OVERLAPPEDWINDOW,
                 area.left + (area.right - area.left - width) / 2,
                 area.top + (area.bottom - area.top - height) / 2,

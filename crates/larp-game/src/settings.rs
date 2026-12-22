@@ -72,6 +72,10 @@ pub enum Target {
     /// Experimental horizontal first-person field of view at 16:9 in whole
     /// degrees, 60 to 120 (`larp_hle::settings::first_person_fov`); `None` leaves the title's own.
     FirstPersonFov,
+    /// Live ambient & scenario pedestrian crowd density multiplier (`larp_hle::population`, VODKA #2563 / Vertex v3.3.0).
+    CrowdDensity,
+    /// Live road & parked vehicle traffic density multiplier (`larp_hle::population`, VODKA #2563 / Vertex v3.3.0).
+    TrafficDensity,
     /// Display language for the layer's menu, overlay and advisor
     /// (`larp_core::i18n`): index into `LANGUAGE_TAGS`, or `None` for auto.
     Language,
@@ -111,6 +115,8 @@ impl Target {
             Target::Language => Some("auto"),
             Target::FirstPerson => Some("off"),
             Target::FirstPersonFov => Some("the game's own"),
+            Target::CrowdDensity => Some("100%"),
+            Target::TrafficDensity => Some("100%"),
         }
     }
 
@@ -137,6 +143,8 @@ impl Target {
             | Target::NvapiCvv
             | Target::FirstPerson
             | Target::FirstPersonFov
+            | Target::CrowdDensity
+            | Target::TrafficDensity
             | Target::Language => false,
         }
     }
@@ -490,6 +498,44 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("full", 0.0), c("1 level down", 1.0), c("2 levels down", 2.0)],
         when: When::Now,
         env: Some("LARP_TEXTURE_DETAIL"),
+    },
+    Setting {
+        key: "crowd_density",
+        page: Page::Picture,
+        label: "Crowd density",
+        about: "Live ambient and scenario pedestrian density multiplier. Lowering to 70% or 50% cuts downtown CPU and VRAM pressure without restarting.",
+        target: Target::CrowdDensity,
+        choices: &[
+            c("0%", 0.0),
+            c("25%", 0.25),
+            c("50%", 0.50),
+            c("70%", 0.70),
+            c("85%", 0.85),
+            c("100%", 1.0),
+            c("125%", 1.25),
+            c("150%", 1.50),
+        ],
+        when: When::Now,
+        env: Some("LARP_CROWD_DENSITY"),
+    },
+    Setting {
+        key: "traffic_density",
+        page: Page::Picture,
+        label: "Traffic density",
+        about: "Live road and parked vehicle density multiplier. Lowering to 70% or 50% boosts city FPS and VRAM headroom without restarting.",
+        target: Target::TrafficDensity,
+        choices: &[
+            c("0%", 0.0),
+            c("25%", 0.25),
+            c("50%", 0.50),
+            c("70%", 0.70),
+            c("85%", 0.85),
+            c("100%", 1.0),
+            c("125%", 1.25),
+            c("150%", 1.50),
+        ],
+        when: When::Now,
+        env: Some("LARP_TRAFFIC_DENSITY"),
     },
     Setting {
         key: "vram_limit",

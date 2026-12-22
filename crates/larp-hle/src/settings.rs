@@ -900,6 +900,22 @@ pub fn env_value(s: &Setting, text: &str) -> Option<f64> {
             "1" | "on" | "true" | "yes" => Some(1.0),
             _ => None,
         },
+        Target::CrowdDensity | Target::TrafficDensity => {
+            let t = text.trim();
+            if let Some(pct) = t.strip_suffix('%') {
+                pct.trim().parse::<f64>().ok().filter(|v| (0.0..=150.0).contains(v)).map(|v| v / 100.0)
+            } else if let Ok(v) = t.parse::<f64>() {
+                if (0.0..=1.5).contains(&v) {
+                    Some(v)
+                } else if (2.0..=150.0).contains(&v) {
+                    Some(v / 100.0)
+                } else {
+                    None
+                }
+            } else {
+                s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value)
+            }
+        }
         Target::Language => {
             let trimmed = text.trim();
             if trimmed.eq_ignore_ascii_case("auto") || trimmed.eq_ignore_ascii_case("system") {
@@ -1105,6 +1121,8 @@ fn ours(target: Target, value: Option<f64>) {
         Target::NvapiCvv => larp_gpu::nvapi::ask(value.is_some_and(|v| v >= 0.5)),
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
         Target::FirstPersonFov => set_first_person_fov(value),
+        Target::CrowdDensity => crate::population::set_crowd(value.map(|v| v as f32)),
+        Target::TrafficDensity => crate::population::set_traffic(value.map(|v| v as f32)),
         Target::Language => {
             const LANG_TAGS: [&str; 10] =
                 ["en", "de", "fr", "pl", "tr", "zh-CN", "zh-TW", "es", "pt-BR", "ru"];
@@ -1873,6 +1891,8 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::NvapiCvv
             | Target::FirstPerson
             | Target::FirstPersonFov
+            | Target::CrowdDensity
+            | Target::TrafficDensity
             | Target::Language => None,
         }
     }
@@ -1925,6 +1945,8 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::NvapiCvv
             | Target::FirstPerson
             | Target::FirstPersonFov
+            | Target::CrowdDensity
+            | Target::TrafficDensity
             | Target::Language => {}
         }
     }

@@ -114,6 +114,15 @@ fn about(key: &str) -> &'static str {
         "rt_gi_ultra" => {
             "Higher-quality ray-traced indirect light, the bounce lighting in shade and interiors. Costs GPU time and video memory, so it suits high-end cards."
         }
+        "dlss_preset" => {
+            "Auto uses fast CNN Preset E on RTX 20/30 GPUs (+10-18% FPS) and Transformer K/M/L on RTX 40/50. Pick Preset E manually for CNN or K/M for Transformer."
+        }
+        "crowd_density" => {
+            "Live pedestrian and scenario crowd multiplier (Allan V3 / Vertex / Vodka #2563). Lowering to 70% or 50% cuts downtown CPU and VRAM pressure without restarting."
+        }
+        "traffic_density" => {
+            "Live road and parked vehicle density multiplier (Allan V3 / Vertex / Vodka #2563). Lowering to 70% or 50% boosts city FPS and VRAM headroom without restarting."
+        }
         _ => "",
     }
 }
@@ -336,6 +345,10 @@ impl Row {
             "nis" => "NIS".into(),
             "cas" => "CAS".into(),
             "fp8" | "fp16" => raw.to_ascii_uppercase(),
+            "e" if self.key == "dlss_preset" => "Preset E (CNN · Fast)".into(),
+            "j" | "k" | "l" | "m" if self.key == "dlss_preset" => {
+                format!("Preset {}", raw.to_ascii_uppercase())
+            }
             raw if self.key == "fg_multiplier" && raw.ends_with('x') => raw.replace('x', "×"),
             raw if self.key == "resolution" => raw.replace('x', "×"),
             raw => raw

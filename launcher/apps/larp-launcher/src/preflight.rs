@@ -299,6 +299,22 @@ fn query_smbios_ram() -> Option<RamSmbiosInfo> {
     None
 }
 
+fn is_rtss_process_name(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "rtss.exe" | "rtsshooksloader64.exe" | "rtsshooksloader.exe"
+    )
+}
+
+fn rtss_process_running() -> bool {
+    let mut sys = sysinfo::System::new();
+    sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+    sys.processes()
+        .values()
+        .any(|p| p.name().to_str().is_some_and(is_rtss_process_name))
+}
+
 /// Rates the Windows commit limit (RAM plus pagefile) against the 24 GB shader compilation needs.
 /// A fixed pagefile already written for the system drive turns the warning into a reboot reminder.
 pub fn pagefile_check(
@@ -471,6 +487,17 @@ pub fn run_health_checks(
             severity: HealthSeverity::Warning,
             detail: "Power Saver throttles CPU boost clocks and increases frame-time stutter. Switch to Balanced or High Performance.".into(),
             action: Some("Open Windows Power Settings".into()),
+        });
+    }
+
+    // 9. RivaTuner Statistics Server (RTSS) D3D12 hook warning (Allan V3 / Vodka v0.9.0-rc.4)
+    if rtss_process_running() {
+        checks.push(HealthCheck {
+            id: "system.rtss".into(),
+            title: "RivaTuner (RTSS) is running".into(),
+            severity: HealthSeverity::Warning,
+            detail: "RTSS D3D12 overlay hooks can cause DXGI_ERROR_DEVICE_HUNG (0x887A0006) crashes, especially with Frame Generation. Close RTSS or set Application detection level to None for larp.exe.".into(),
+            action: Some("Close RTSS before launching".into()),
         });
     }
 

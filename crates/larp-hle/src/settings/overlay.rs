@@ -61,7 +61,7 @@ fn link(id: SettingId) -> Link {
         SettingId::DlssPreset => Link::Kept {
             key: DLSS_PRESET,
             var: Some("LARP_DLSS_PRESET"),
-            values: &["", "j", "k", "l", "m"],
+            values: &["", "e", "j", "k", "l", "m"],
             takes: Takes::Reset,
         },
         SettingId::RrMode => Link::Opt {
@@ -92,6 +92,12 @@ fn link(id: SettingId) -> Link {
         SettingId::Refresh => Link::Opt { key: "frame_rate", picks: &["unlimited", "30", "40", "60", "120", "240"] },
         SettingId::TextureDetail => {
             Link::Opt { key: "texture_detail", picks: &["full", "1 level down", "2 levels down"] }
+        }
+        SettingId::CrowdDensity => {
+            Link::Opt { key: "crowd_density", picks: &["0%", "25%", "50%", "70%", "85%", "100%", "125%", "150%"] }
+        }
+        SettingId::TrafficDensity => {
+            Link::Opt { key: "traffic_density", picks: &["0%", "25%", "50%", "70%", "85%", "100%", "125%", "150%"] }
         }
         SettingId::MotionBlur => Link::MotionBlur,
         SettingId::HdrPeak => Link::Opt {

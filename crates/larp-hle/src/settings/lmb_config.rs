@@ -1178,6 +1178,8 @@ pub fn game_setting_location<'a>(key: &'a str) -> (&'static str, &'a str) {
         | "frame_generation"
         | "reflex"
         | "vram_limit"
+        | "crowd_density"
+        | "traffic_density"
         | "tree_tessellation_enabled" => ("graphics", key),
         _ => ("graphics.game", key),
     }
@@ -1201,6 +1203,8 @@ pub const CANONICAL_GAME_KEYS: &[(&str, &str, &str)] = &[
     ("graphics", "frame_generation", "frame_generation"),
     ("graphics", "reflex", "reflex"),
     ("graphics", "vram_limit", "vram_limit"),
+    ("graphics", "crowd_density", "crowd_density"),
+    ("graphics", "traffic_density", "traffic_density"),
     ("graphics", "tree_tessellation_enabled", "tree_tessellation_enabled"),
 ];
 
@@ -1289,6 +1293,21 @@ pub fn toml_to_engine_game_value(key: &str, val: &LmbValue) -> Option<String> {
                 "ultra-perf" | "ultra_perf" | "ultra performance" => Some("ultra performance".to_owned()),
                 "perf" | "performance" => Some("performance".to_owned()),
                 other => Some(other.to_owned()),
+            }
+        }
+        "crowd_density" | "traffic_density" => {
+            if let Some(n) = val.as_i64() {
+                (0..=150).contains(&n).then(|| format!("{n}%"))
+            } else {
+                let s = val.as_str()?;
+                let t = s.trim();
+                if t.is_empty() || t.eq_ignore_ascii_case("default") {
+                    None
+                } else if t.ends_with('%') {
+                    Some(t.to_owned())
+                } else {
+                    Some(format!("{t}%"))
+                }
             }
         }
         "vram_limit" => {
@@ -1406,6 +1425,16 @@ pub fn engine_game_value_to_toml(key: &str, text: &str) -> Option<LmbValue> {
                 Some(LmbValue::Str(t.to_ascii_lowercase()))
             }
         }
+        "crowd_density" | "traffic_density" => {
+            let trimmed = t.trim();
+            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("default") {
+                Some(LmbValue::Str("100%".to_owned()))
+            } else if trimmed.ends_with('%') {
+                Some(LmbValue::Str(trimmed.to_owned()))
+            } else {
+                Some(LmbValue::Str(format!("{trimmed}%")))
+            }
+        }
         "vram_limit" => {
             let trimmed = t.trim_end_matches('%').trim();
             if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("default") || trimmed.eq_ignore_ascii_case("off") {
@@ -1476,6 +1505,7 @@ pub fn read_game_settings(doc: &LmbDocument) -> Vec<(String, String)> {
 pub fn dlss_preset_choice(raw: &str) -> Option<&'static str> {
     Some(match raw.trim().to_ascii_lowercase().as_str() {
         "" | "auto" | "default" | "0" => "",
+        "e" | "5" => "e",
         "j" | "10" => "j",
         "k" | "11" => "k",
         "l" | "12" => "l",

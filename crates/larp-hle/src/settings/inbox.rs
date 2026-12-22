@@ -1581,6 +1581,7 @@ fn apply_live_or_reset_setting(
             }
             let kept = match lower.as_str() {
                 "default" => "",
+                "e" => "e",
                 "j" => "j",
                 "k" => "k",
                 "l" => "l",
@@ -1831,6 +1832,16 @@ fn apply_live_or_reset_setting(
             SettingResult::ok(key, raw, ApplyStatus::Now, Some(kept.to_owned()))
         }
         CoreId::TextureDetail => match apply_opt_setting(s, def, "texture_detail", Some(&lower), persist) {
+            Ok((ApplyStatus::Start, eff)) => SettingResult::start(key, raw, eff),
+            Ok((status, eff)) => SettingResult::ok(key, raw, status, eff.or(Some(lower))),
+            Err(err) => SettingResult::bad(key, raw, err),
+        },
+        CoreId::CrowdDensity => match apply_opt_setting(s, def, "crowd_density", Some(&lower), persist) {
+            Ok((ApplyStatus::Start, eff)) => SettingResult::start(key, raw, eff),
+            Ok((status, eff)) => SettingResult::ok(key, raw, status, eff.or(Some(lower))),
+            Err(err) => SettingResult::bad(key, raw, err),
+        },
+        CoreId::TrafficDensity => match apply_opt_setting(s, def, "traffic_density", Some(&lower), persist) {
             Ok((ApplyStatus::Start, eff)) => SettingResult::start(key, raw, eff),
             Ok((status, eff)) => SettingResult::ok(key, raw, status, eff.or(Some(lower))),
             Err(err) => SettingResult::bad(key, raw, err),

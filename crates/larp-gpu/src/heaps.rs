@@ -167,11 +167,30 @@ fn physical_memory() -> Option<(u64, u64)> {
     (unsafe { GlobalMemoryStatusEx(&mut memory) } != 0).then_some((memory.ullTotalPhys, memory.ullAvailPhys))
 }
 
-fn card_heap_size(kind: Kind, dedicated: u64) -> u64 {
-    card_heap_size_with(kind, dedicated, crate::cardmem::mid_tier())
+/// `LARP_SMALL_HEAPS` (Clancy v1.11.0 `d7ae279`, GPL-3.0-or-later): on cards under
+/// [`LOW_END`] (`< 10 GiB`, e.g. 8 GB GPUs), cut `Kind::Card` heaps from 64 MiB to 32 MiB
+/// and shorten empty card-heap dwell to 1 s so freed VRAM returns to DXGI budget immediately
+/// (~160-190 MiB lower peak VRAM overrun on 8 GB cards with zero FPS/P99 regression).
+/// Enabled by default; `LARP_SMALL_HEAPS=0` restores 64 MiB heaps.
+fn small_heaps_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        !std::env::var("LARP_SMALL_HEAPS").is_ok_and(|v| {
+            matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no")
+        })
+    })
 }
 
+fn card_heap_size(kind: Kind, dedicated: u64) -> u64 {
+    card_heap_size_with_small(kind, dedicated, crate::cardmem::mid_tier(), small_heaps_enabled())
+}
+
+#[cfg(test)]
 fn card_heap_size_with(kind: Kind, dedicated: u64, mid: bool) -> u64 {
+    card_heap_size_with_small(kind, dedicated, mid, small_heaps_enabled())
+}
+
+fn card_heap_size_with_small(kind: Kind, dedicated: u64, mid: bool, small_heaps: bool) -> u64 {
     if !split_card(dedicated, mid) {
         return match kind {
             Kind::CardSlabs | Kind::CardRtTiles if dedicated != 0 => LARGE_CARD_SLAB_HEAP,
@@ -180,7 +199,7 @@ fn card_heap_size_with(kind: Kind, dedicated: u64, mid: bool) -> u64 {
         };
     }
     match kind {
-        Kind::Card if dedicated < TINY_CARD => 32 << 20,
+        Kind::Card if dedicated < TINY_CARD || (small_heaps && low_end(dedicated)) => 32 << 20,
         Kind::Card => 64 << 20,
         Kind::CardTiles => 16 << 20,
         Kind::CardGeomTiles => GEOMETRY_TILES_HEAP,
@@ -295,15 +314,16 @@ fn pc_empty_hold() -> std::time::Duration {
 }
 
 /// Minimum idle dwell before a periodic soft-pressure sweep releases an empty
-/// `Kind::Card` heap (`LARP_CARD_HEAP_HOLD_S`, default 3 s) to avoid 1 Hz
-/// `CreateHeap` / destroy thrash across frame-to-frame transient buffers.
+/// `Kind::Card` heap (`LARP_CARD_HEAP_HOLD_S`, default 1 s under `LARP_SMALL_HEAPS`
+/// on `< 10 GiB` cards, else 3 s) to avoid 1 Hz `CreateHeap` / destroy thrash.
 fn card_empty_hold() -> std::time::Duration {
     static HOLD: std::sync::OnceLock<std::time::Duration> = std::sync::OnceLock::new();
     *HOLD.get_or_init(|| {
+        let default_secs = if small_heaps_enabled() && low_end(dedicated()) { 1 } else { 3 };
         let secs = std::env::var("LARP_CARD_HEAP_HOLD_S")
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
-            .unwrap_or(3);
+            .unwrap_or(default_secs);
         std::time::Duration::from_secs(secs)
     })
 }
@@ -1255,7 +1275,7 @@ mod tests {
                     assert_eq!(heap_size(kind, vram), bytes);
                 }
             }
-            assert_eq!(heap_size(Kind::Card, 8 << 30), 64 << 20);
+            assert_eq!(heap_size(Kind::Card, 8 << 30), 32 << 20);
             assert_eq!(heap_size(Kind::Card, 24 << 30), 128 << 20);
             return;
         }
@@ -1560,7 +1580,7 @@ mod lifetime_heap_tests {
         let tiny = 6 << 30;
         let small = 8 << 30;
         for (kind, tiny_mib, small_mib) in [
-            (Kind::Card, 32, 64), (Kind::CardSlabs, 2, 8),
+            (Kind::Card, 32, 32), (Kind::CardSlabs, 2, 8),
             (Kind::CardTiles, 16, 16), (Kind::CardRtTiles, 2, 8),
             (Kind::CardGeomTiles, 4, 4),
         ] {
@@ -1572,6 +1592,11 @@ mod lifetime_heap_tests {
             assert_eq!(piece_len(kind, cap, card_heap_size(kind, tiny)), Some(cap));
             assert_eq!(piece_len(kind, cap + 1, card_heap_size(kind, tiny)), None);
         }
+        // Opting out of LARP_SMALL_HEAPS restores 64 MiB Card heaps on 8 GB GPUs.
+        assert_eq!(card_heap_size_with_small(Kind::Card, small, false, false), 64 << 20);
+        assert_eq!(card_heap_size_with_small(Kind::Card, small, false, true), 32 << 20);
+        // 12 GB mid-tier keeps 64 MiB Card heaps even when small_heaps is true.
+        assert_eq!(card_heap_size_with_small(Kind::Card, 12 << 30, true, true), 64 << 20);
     }
 
     #[test]

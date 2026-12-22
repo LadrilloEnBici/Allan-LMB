@@ -1401,6 +1401,73 @@ fn probe(allocate: GetParams, destroy: DestroyParams) -> Option<Layout> {
     None
 }
 
+/// `NVSDK_NGX_DLSS_Hint_Render_Preset_E` (`5`): CNN v2.5.1 model, +10-18% faster on
+/// Turing (RTX 20) & Ampere (RTX 30) Tensor cores than Transformer presets K/L/M.
+#[doc(hidden)]
+pub const PRESET_E: u32 = 5;
+
+/// Returns true for NVIDIA Turing (RTX 20xx / Quadro RTX x000) and Ampere (RTX 30xx)
+/// GPUs where the DLSS CNN model (Preset E / RR Preset D) runs significantly faster
+/// than the heavier Ada/Blackwell Transformer presets (Vertex v3.3.0, GPL-3.0-or-later).
+#[doc(hidden)]
+pub fn is_turing_or_ampere(adapter_name: &str) -> bool {
+    let lower = adapter_name.to_ascii_lowercase();
+    if lower.contains("rtx 40") || lower.contains("rtx 50") || lower.contains("rtx 60") {
+        return false;
+    }
+    lower.contains("rtx 20")
+        || lower.contains("rtx 30")
+        || lower.contains("quadro rtx")
+        || lower.contains("titan rtx")
+}
+
+fn dlss_auto_arch_enabled() -> bool {
+    !std::env::var("LARP_DLSS_AUTO_ARCH").is_ok_and(|v| {
+        matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no")
+    })
+}
+
+#[doc(hidden)]
+pub fn auto_arch_sr_preset(adapter_name: &str, requested: u32, auto_arch: bool) -> u32 {
+    if auto_arch && requested == PRESET_DEFAULT && is_turing_or_ampere(adapter_name) {
+        PRESET_E
+    } else {
+        requested
+    }
+}
+
+#[doc(hidden)]
+pub fn auto_arch_rr_preset(adapter_name: &str, requested: u32, auto_arch: bool) -> u32 {
+    if auto_arch && requested == RR_PRESET_DEFAULT && is_turing_or_ampere(adapter_name) {
+        RR_PRESET_D
+    } else {
+        requested
+    }
+}
+
+#[cfg(test)]
+mod allan_arch_preset_tests {
+    use super::*;
+
+    #[test]
+    fn turing_and_ampere_auto_select_cnn_presets() {
+        assert!(is_turing_or_ampere("NVIDIA GeForce RTX 2060 SUPER"));
+        assert!(is_turing_or_ampere("NVIDIA GeForce RTX 3070"));
+        assert!(!is_turing_or_ampere("NVIDIA GeForce RTX 4070 Ti"));
+        assert!(!is_turing_or_ampere("NVIDIA GeForce RTX 5090"));
+        assert!(!is_turing_or_ampere("AMD Radeon RX 7900 XTX"));
+
+        assert_eq!(auto_arch_sr_preset("NVIDIA GeForce RTX 2060 SUPER", PRESET_DEFAULT, true), PRESET_E);
+        assert_eq!(auto_arch_sr_preset("NVIDIA GeForce RTX 2060 SUPER", PRESET_K, true), PRESET_K);
+        assert_eq!(auto_arch_sr_preset("NVIDIA GeForce RTX 2060 SUPER", PRESET_DEFAULT, false), PRESET_DEFAULT);
+        assert_eq!(auto_arch_sr_preset("NVIDIA GeForce RTX 4080", PRESET_DEFAULT, true), PRESET_DEFAULT);
+
+        assert_eq!(auto_arch_rr_preset("NVIDIA GeForce RTX 2060 SUPER", RR_PRESET_DEFAULT, true), RR_PRESET_D);
+        assert_eq!(auto_arch_rr_preset("NVIDIA GeForce RTX 2060 SUPER", RR_PRESET_E, true), RR_PRESET_E);
+        assert_eq!(auto_arch_rr_preset("NVIDIA GeForce RTX 5090", RR_PRESET_DEFAULT, true), RR_PRESET_DEFAULT);
+    }
+}
+
 /// Parses `LARP_DLSS_PRESET` (`default`|`auto`|`0`|empty -> 0 split K/M/L default, letter `A..=O` or numeric).
 #[doc(hidden)]
 pub fn parse_sr_preset(raw: Option<&str>) -> u32 {
@@ -1696,14 +1763,26 @@ fn prepare_ngx() -> Result<String, String> {
     if let Some(why) = &rr_why {
         missing(DLSS_RR, why);
     }
-    let rr_preset = match std::env::var("LARP_DLSS_RR_PRESET").or_else(|_| std::env::var("LARP_RR_PRESET")) {
+    let rr_preset_raw = match std::env::var("LARP_DLSS_RR_PRESET").or_else(|_| std::env::var("LARP_RR_PRESET")) {
         Ok(name) => parse_rr_preset(&name).unwrap_or_else(|| {
             tracing::warn!("LARP_DLSS_RR_PRESET/LARP_RR_PRESET={name}: expected default, d, e, or f; using the NGX default");
             0
         }),
         Err(_) => 0,
     };
-    let preset = preset();
+    let preset_raw = preset();
+    let (adapter_name, _) = host.adapter_specs();
+    let auto_arch = dlss_auto_arch_enabled();
+    let preset = auto_arch_sr_preset(&adapter_name, preset_raw, auto_arch);
+    let rr_preset = auto_arch_rr_preset(&adapter_name, rr_preset_raw, auto_arch);
+    if preset != preset_raw || rr_preset != rr_preset_raw {
+        tracing::info!(
+            gpu = %adapter_name,
+            sr_preset = %preset_name(preset),
+            rr_preset = %preset_name(rr_preset),
+            "dlss: Turing/Ampere detected — auto-selecting fast CNN preset (override via LARP_DLSS_PRESET / LARP_DLSS_AUTO_ARCH=0)"
+        );
+    }
     let negate_jitter = parse_negate_jitter(std::env::var("LARP_DLSS_JITTER").ok().as_deref());
     let _ = NGX.set(Ngx {
         capability: get_capability,

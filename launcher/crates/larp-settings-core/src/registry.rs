@@ -210,7 +210,7 @@ registry! {
         GraphicsPreset, "meta", "profile", "Graphics preset", Restart, UserPersonal, choices!("custom", "ps5_pro", "series_x", "series_s", "low_spec_8gb", "high_end_pc", "low-end", "performance", "restore"), "custom", Engine("graphics_preset");
         Upscaler, "graphics", "upscaler", "Upscaler", FrameReset, Quality, choices!("off", "dlss", "fsr", "dittosr", "xess"), "dlss", Engine("LARP_UPSCALER");
         UpscalerMode, "graphics", "upscaler_mode", "Upscaling quality", FrameReset, Quality, choices!("native", "ultra-quality", "quality", "balanced", "perf", "ultra-perf"), "quality", Engine("LARP_UPSCALER_SCALE");
-        DlssPreset, "graphics", "dlss_preset", "DLSS model preset", FrameReset, Quality, choices!("default", "j", "k", "l", "m"), "default", Engine("LARP_DLSS_PRESET");
+        DlssPreset, "graphics", "dlss_preset", "DLSS model preset", FrameReset, Quality, choices!("default", "e", "j", "k", "l", "m"), "default", Engine("LARP_DLSS_PRESET");
         RayReconstruction, "graphics", "ray_reconstruction", "Ray Reconstruction", FrameReset, Quality, Kind::Bool, "off", Engine("LARP_UPSCALER");
         RrMode, "graphics", "rr_mode", "Ray Reconstruction quality", FrameReset, Quality, choices!("default", "native", "quality", "balanced", "perf", "ultra-perf"), "default", Engine("LARP_DLSS_RR_SCALE");
         FgCamera, "graphics", "fg_camera", "FG camera mode", Restart, Quality, choices!("projection", "synced", "real"), "projection", Engine("LARP_FG_CAMERA");
@@ -220,6 +220,8 @@ registry! {
         Sharpening, "graphics", "sharpening", "Sharpening", Live, Quality, floats(&[0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]), "0", Engine("LARP_SHARPENING");
         SharpenMode, "graphics", "sharpen_mode", "Sharpening mode", Live, Quality, choices!("nis", "cas"), "cas", Engine("LARP_SHARPEN_MODE");
         TextureDetail, "graphics", "texture_detail", "Texture detail", Live, Quality, choices!("full", "1 level down", "2 levels down"), "full", Engine("LARP_TEXTURE_DETAIL");
+        CrowdDensity, "graphics", "crowd_density", "Crowd density", Live, Quality, choices!("0%", "25%", "50%", "70%", "85%", "100%", "125%", "150%"), "100%", Engine("LARP_CROWD_DENSITY");
+        TrafficDensity, "graphics", "traffic_density", "Traffic density", Live, Quality, choices!("0%", "25%", "50%", "70%", "85%", "100%", "125%", "150%"), "100%", Engine("LARP_TRAFFIC_DENSITY");
         TextureBias, "graphics", "texture_bias", "Texture LOD bias", Live, Quality, choices!("auto", "0", "0.25", "0.5", "0.75", "1", "1.25", "1.5", "2"), "auto", Engine("LARP_TEXTURE_BIAS");
         RtUltra, "graphics", "rt_ultra", "Ray tracing quality", Restart, Quality, choices!("off", "auto", "crisp", "max", "raw", "rr"), "off", Engine("LARP_RT_ULTRA");
         MotionBlur, "graphics", "motion_blur", "Motion blur", FrameReset, UserPersonal, Kind::Bool, "on", block(0x56C, BlockKind::Bool);

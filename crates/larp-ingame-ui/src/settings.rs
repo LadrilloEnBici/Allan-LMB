@@ -96,6 +96,8 @@ pub enum SettingId {
     HdrPeak,
     Sharpening,
     TextureDetail,
+    CrowdDensity,
+    TrafficDensity,
     MotionBlur,
     HudPlacement,
     HudScale,
@@ -283,7 +285,7 @@ pub enum SettingId {
     MotionBlurScale,
 }
 
-pub const SETTING_COUNT: usize = 203;
+pub const SETTING_COUNT: usize = 205;
 
 impl SettingId {
     pub const ALL: [SettingId; SETTING_COUNT] = [
@@ -305,6 +307,8 @@ impl SettingId {
         SettingId::HdrPeak,
         SettingId::Sharpening,
         SettingId::TextureDetail,
+        SettingId::CrowdDensity,
+        SettingId::TrafficDensity,
         SettingId::MotionBlur,
         SettingId::HudPlacement,
         SettingId::HudScale,
@@ -731,11 +735,11 @@ pub const CATALOG: [SettingSpec; SETTING_COUNT] = [
         advanced: true,
         when: When::Reset,
         control: Control::Choice,
-        options: &["Auto", "Preset J", "Preset K", "Preset L", "Preset M"],
+        options: &["Auto", "Preset E (CNN)", "Preset J", "Preset K", "Preset L", "Preset M"],
         default: 0,
         blurb: [
             "Picks which NVIDIA image model cleans up the picture.",
-            "Auto chooses a preset based on the DLSS quality mode.",
+            "Auto uses fast CNN E on RTX 20/30 and K/M/L on RTX 40/50.",
         ],
     },
     SettingSpec {
@@ -954,6 +958,34 @@ pub const CATALOG: [SettingSpec; SETTING_COUNT] = [
         blurb: [
             "Lower detail frees video memory and steadies the frame rate.",
             "Full keeps the highest texture detail.",
+        ],
+    },
+    SettingSpec {
+        id: SettingId::CrowdDensity,
+        label: "Crowd Density",
+        home: Tab::Graphics,
+        advanced: false,
+        when: When::Now,
+        control: Control::Choice,
+        options: &["0%", "25%", "50%", "70%", "85%", "100%", "125%", "150%"],
+        default: 5,
+        blurb: [
+            "Live pedestrian and scenario crowd multiplier.",
+            "70% or 50% cuts downtown CPU and VRAM load live.",
+        ],
+    },
+    SettingSpec {
+        id: SettingId::TrafficDensity,
+        label: "Traffic Density",
+        home: Tab::Graphics,
+        advanced: false,
+        when: When::Now,
+        control: Control::Choice,
+        options: &["0%", "25%", "50%", "70%", "85%", "100%", "125%", "150%"],
+        default: 5,
+        blurb: [
+            "Live road and parked vehicle density multiplier.",
+            "70% or 50% boosts city FPS and VRAM headroom live.",
         ],
     },
     SettingSpec {

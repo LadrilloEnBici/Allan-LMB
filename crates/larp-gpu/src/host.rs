@@ -24367,6 +24367,20 @@ impl Host {
                 };
                 Ok((chain, own_pq))
             };
+            // Guard against RivaTuner Statistics Server (RTSS) hooking D3D12 / Present,
+            // which causes DXGI_ERROR_DEVICE_HUNG (0x887A0006) especially with FG (Vodka v0.9.0-rc.4).
+            {
+                static RTSS_WARNED: std::sync::Once = std::sync::Once::new();
+                RTSS_WARNED.call_once(|| {
+                    if GetModuleHandleW(w!("RTSSHooks64.dll")).is_ok() {
+                        tracing::warn!(
+                            "swap chain: RTSSHooks64.dll (RivaTuner Statistics Server) is injected into this process; \
+                             RTSS D3D12 hooks can cause DXGI_ERROR_DEVICE_HUNG (0x887A0006) crashes, especially with Frame Generation. \
+                             Close RTSS or set Application detection level to None for larp.exe."
+                        );
+                    }
+                });
+            }
             // Intel XeSS FG swap chain when LARP_XESS_FG=2..4, else Streamline
             // proxy swap chain, else plain swap chain. Dedicated PresentQueue
             // ownership is recorded strictly on the native swap-chain instance.

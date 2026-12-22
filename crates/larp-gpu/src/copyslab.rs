@@ -62,13 +62,24 @@ pub(crate) fn on() -> bool {
     })
 }
 
+fn default_bound_mb(dedicated_bytes: u64) -> u64 {
+    // Tighter 224 MiB cap on <= 8.8 GiB cards (Vertex v3.3.0 / Allan V3) leaves
+    // 32 MiB extra headroom during dense downtown driving; 256 MiB on larger GPUs.
+    if dedicated_bytes != 0 && dedicated_bytes <= (9011 << 20) {
+        224
+    } else {
+        256
+    }
+}
+
 fn bound() -> u64 {
     static B: OnceLock<u64> = OnceLock::new();
     *B.get_or_init(|| {
+        let fallback = default_bound_mb(crate::heaps::dedicated());
         std::env::var("LARP_COPY_SLABS_MB")
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
-            .unwrap_or(256)
+            .unwrap_or(fallback)
             .clamp(16, 4096)
             << 20
     })

@@ -229,22 +229,21 @@ impl AppState {
                 // Row 4: Master VISE switch + VISE Trainer Menu (F4) switch (`y + 108..140`)
                 let sw_y = r.y + 108.;
                 let master_r = Rect::new(r.x + 18., sw_y, 228., 32.);
-                p.rect(master_r, BASE.with_alpha(190), 10.);
-                p.border(master_r, LINE, 1., 10., None);
+                p.rect(master_r, BASE.with_alpha(210), 10.);
                 label(
                     p,
                     "VISE Loader",
                     master_r.x + 12.,
-                    master_r.y + 22.,
-                    16.5,
+                    master_r.y + 21.,
+                    14.5,
                     WHITE,
                 );
                 let master_on = self.mod_inv.vise_active();
                 self.toggle(
                     p,
                     MOD_VISE_MASTER,
-                    master_r.right() - 62.,
-                    master_r.y + 1.,
+                    master_r.right() - 52.,
+                    master_r.y + 5.,
                     master_on,
                 );
                 p.hit(MOD_VISE_MASTER, Part::Toggle, master_r);
@@ -252,21 +251,20 @@ impl AppState {
 
                 if let Some(menu_on) = self.mod_inv.vise_menu_enabled {
                     let menu_r = Rect::new(master_r.right() + 12., sw_y, 270., 32.);
-                    p.rect(menu_r, BASE.with_alpha(190), 10.);
-                    p.border(menu_r, LINE, 1., 10., None);
+                    p.rect(menu_r, BASE.with_alpha(210), 10.);
                     label(
                         p,
                         "Trainer Menu (F4)",
                         menu_r.x + 12.,
-                        menu_r.y + 22.,
-                        16.5,
+                        menu_r.y + 21.,
+                        14.5,
                         WHITE,
                     );
                     self.toggle(
                         p,
                         MOD_VISE_MENU,
-                        menu_r.right() - 62.,
-                        menu_r.y + 1.,
+                        menu_r.right() - 52.,
+                        menu_r.y + 5.,
                         menu_on,
                     );
                     p.hit(MOD_VISE_MENU, Part::Toggle, menu_r);
@@ -401,15 +399,14 @@ impl AppState {
 
         p.rect(
             r,
-            PANEL.with_alpha(if selected || row_hot { 250 } else { 222 }),
-            12.,
-        );
-        p.border(
-            r,
-            if selected { CYAN } else { LINE },
-            if selected { 1.5 } else { 1. },
-            12.,
-            None,
+            if selected {
+                super::paint::ACCENT_SOFT
+            } else if row_hot {
+                super::paint::PANEL_HIGH
+            } else {
+                PANEL
+            },
+            10.,
         );
 
         let alpha = if entry.enabled { 1.0 } else { 0.52 };
@@ -466,8 +463,8 @@ impl AppState {
             );
         }
 
-        let tog_hit = Rect::new(r.right() - 78., r.y + 12., 68., 40.);
-        self.toggle(p, toggle_id, r.right() - 70., r.y + 17., entry.enabled);
+        let tog_hit = Rect::new(r.right() - 66., r.y + 12., 58., 38.);
+        self.toggle(p, toggle_id, r.right() - 58., r.y + 21., entry.enabled);
         p.hit(toggle_id, Part::Toggle, tog_hit);
         self.mark(p, toggle_id, tog_hit);
     }
@@ -485,41 +482,30 @@ impl AppState {
             PINK,
         );
 
-        let clean_r = Rect::new(top_card.x + 14., top_card.y + 36., SIDE_W - 28., 44.);
+        let clean_r = Rect::new(top_card.x + 14., top_card.y + 36., SIDE_W - 28., 40.);
         p.rect(
             clean_r,
             if self.cfg.mods.clean_launch {
                 AMBER.alpha(0.18)
             } else {
-                BASE.with_alpha(190)
+                BASE.with_alpha(210)
             },
             10.,
-        );
-        p.border(
-            clean_r,
-            if self.cfg.mods.clean_launch {
-                AMBER
-            } else {
-                LINE
-            },
-            1.,
-            10.,
-            None,
         );
         label(
             p,
             "Clean Session (No Mods)",
             clean_r.x + 12.,
-            clean_r.y + 28.,
-            16.5,
+            clean_r.y + 25.,
+            14.5,
             WHITE,
         );
         let clean_on = self.cfg.mods.clean_launch;
         self.toggle(
             p,
             MOD_CLEAN_LAUNCH,
-            clean_r.right() - 62.,
-            clean_r.y + 7.,
+            clean_r.right() - 52.,
+            clean_r.y + 9.,
             clean_on,
         );
         p.hit(MOD_CLEAN_LAUNCH, Part::Toggle, clean_r);
