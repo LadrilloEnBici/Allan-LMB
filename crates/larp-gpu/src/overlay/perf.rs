@@ -328,8 +328,193 @@ pub(crate) fn busy_share() -> Option<f32> {
 #[inline(never)]
 pub(crate) fn frame() {
     poll_key();
+    full_card::frame();
     if bench() || !yields_to_ingame() {
         sampler::frame();
+    }
+}
+
+/// On-screen notice when dedicated VRAM exceeds Windows' DXGI budget by >4% for 5 seconds
+/// while the game window is focused (Darner f5ec49a): alerts the player before PCIe paging
+/// turns the game into a slideshow (e.g. when a background app takes VRAM).
+/// `LARP_FULL_CARD_NOTICE=0` disables it.
+mod full_card {
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+
+    use super::super::{Band, Panel, Row, Span, Tone};
+
+    const OVER_PCT: u64 = 4;
+    const OVER_FOR: Duration = Duration::from_secs(5);
+    const SHOWN_FOR: Duration = Duration::from_secs(15);
+    const AGAIN_AFTER: Duration = Duration::from_secs(300);
+    const CHECK_EVERY: Duration = Duration::from_millis(500);
+
+    #[derive(Default)]
+    struct Watch {
+        checked: Option<Instant>,
+        over_since: Option<Instant>,
+        said: Option<Instant>,
+        up: bool,
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum Do {
+        Nothing,
+        Show,
+        TakeAway,
+    }
+
+    fn over(used: u64, budget: u64) -> bool {
+        budget > 0 && used > budget + budget / 100 * OVER_PCT
+    }
+
+    impl Watch {
+        fn look(&mut self, now: Instant, is_over: bool) -> Do {
+            if self.up {
+                if self.said.is_some_and(|at| now.saturating_duration_since(at) >= SHOWN_FOR) {
+                    self.up = false;
+                    self.over_since = None;
+                    return Do::TakeAway;
+                }
+                return Do::Nothing;
+            }
+            if !is_over || self.said.is_some_and(|at| now.saturating_duration_since(at) < AGAIN_AFTER) {
+                self.over_since = None;
+                return Do::Nothing;
+            }
+            if now.saturating_duration_since(*self.over_since.get_or_insert(now)) < OVER_FOR {
+                return Do::Nothing;
+            }
+            self.said = Some(now);
+            self.up = true;
+            Do::Show
+        }
+    }
+
+    fn enabled() -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| std::env::var("LARP_FULL_CARD_NOTICE").map_or(true, |v| v.trim() != "0"))
+    }
+
+    fn foreground_ours() -> bool {
+        use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+        let mut pid = 0u32;
+        // SAFETY: plain read-only window queries.
+        unsafe {
+            let hwnd = GetForegroundWindow();
+            !hwnd.is_invalid() && GetWindowThreadProcessId(hwnd, Some(&mut pid)) != 0 && pid == std::process::id()
+        }
+    }
+
+    fn notice_panel(used: u64, budget: u64) -> Panel {
+        let gb = |bytes: u64| bytes as f64 / f64::from(1u32 << 30);
+        let lines = [
+            ("VRAM FULL — WINDOWS IS PAGING TO RAM".to_owned(), Tone::Fixed),
+            (format!("{:.1} GB IN USE, WINDOWS ALLOWS {:.1} GB", gb(used), gb(budget)), Tone::Heading),
+            ("CLOSE BACKGROUND GPU APPS OR LOWER UPSCALER IN F10".to_owned(), Tone::Text),
+        ];
+        let columns = lines.iter().map(|(l, _)| l.len()).max().unwrap_or(40) as u16;
+        let rows = lines
+            .into_iter()
+            .map(|(text, tone)| Row {
+                band: Band::Plain,
+                spans: vec![Span { column: 0, text, tone }],
+            })
+            .collect();
+        Panel { columns, rows }
+    }
+
+    static WATCH: Mutex<Watch> = Mutex::new(Watch {
+        checked: None,
+        over_since: None,
+        said: None,
+        up: false,
+    });
+
+    pub(super) fn frame() {
+        if !enabled() || super::bench() {
+            return;
+        }
+        let Ok(mut w) = WATCH.try_lock() else {
+            return;
+        };
+        let now = Instant::now();
+        if w.checked.is_some_and(|at| now.saturating_duration_since(at) < CHECK_EVERY) {
+            return;
+        }
+        w.checked = Some(now);
+        let figures = crate::cardmem::figures_readonly(false);
+        let is_over = figures.is_some_and(|f| over(f.used, f.system)) && foreground_ours();
+        // Don't stomp the boot/prewarm pipeline compilation banner at the top of the screen.
+        let [_, _, _, waiting] = crate::pipeline::host_counts();
+        match w.look(now, is_over && waiting == 0) {
+            Do::Nothing => {}
+            Do::TakeAway => super::super::hide_top(),
+            Do::Show => {
+                let (used, budget) = figures.map_or((0, 0), |f| (f.used, f.system));
+                tracing::warn!(
+                    used_mb = used >> 20,
+                    budget_mb = budget >> 20,
+                    "the card's memory is over what Windows allows: part of it is kept in the PC's memory and \
+                     frames are slow; close background GPU apps or pick a faster upscaler mode \
+                     (LARP_FULL_CARD_NOTICE=0: no notice)"
+                );
+                super::super::show_at_top(notice_panel(used, budget));
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        const MB: u64 = 1 << 20;
+
+        #[test]
+        fn a_little_over_is_not_full() {
+            assert!(!over(11_215 * MB, 11_009 * MB));
+            assert!(over(12_022 * MB, 11_118 * MB));
+            assert!(!over(MB, 0), "no figures");
+        }
+
+        #[test]
+        fn shown_once_it_lasts_then_not_again_for_a_while() {
+            let start = Instant::now();
+            let at = |s: u64| start + Duration::from_secs(s);
+            let mut w = Watch::default();
+            assert_eq!(w.look(at(0), true), Do::Nothing);
+            assert_eq!(w.look(at(3), false), Do::Nothing, "a short peak");
+            assert_eq!(w.look(at(4), true), Do::Nothing);
+            assert_eq!(w.look(at(8), true), Do::Nothing);
+            assert_eq!(w.look(at(9), true), Do::Show);
+            assert!(w.up);
+            assert_eq!(w.look(at(23), true), Do::Nothing);
+            assert_eq!(w.look(at(24), true), Do::TakeAway);
+            assert!(!w.up);
+            assert_eq!(w.look(at(200), true), Do::Nothing);
+            assert_eq!(w.look(at(309), true), Do::Nothing);
+            assert_eq!(w.look(at(314), true), Do::Show);
+        }
+    }
+}
+
+#[cfg(test)]
+mod panel_off_present {
+    #[test]
+    fn a_frame_does_not_wait_for_the_panels_refresh() {
+        super::set_size(super::Size::Medium);
+        // The panel's state held, as a refresh reading the PC's figures holds it.
+        let refreshing = super::sampler::lock();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            super::sampler::frame();
+            let _ = tx.send(());
+        });
+        let returned = rx.recv_timeout(std::time::Duration::from_millis(500)).is_ok();
+        drop(refreshing);
+        super::set_size(super::Size::Off);
+        assert!(returned, "the present waited for the panel's refresh");
     }
 }
 
@@ -442,8 +627,18 @@ mod sampler {
         SAMPLER.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// The frames' ends the present noted since the panel's thread last looked (Darner 469a8bf).
+    static ENDS: Mutex<Vec<Instant>> = Mutex::new(Vec::new());
+    /// At most this many are kept (a stalled panel thread does not grow the list).
+    const MAX_ENDS: usize = 4096;
+    static PANEL_THREAD: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    /// How often the panel's thread looks for new frames.
+    const LOOK_EVERY: Duration = Duration::from_millis(100);
+
     /// One of the title's frames reached the host's present (on either
-    /// path).
+    /// path). The present only notes when the frame ended; a dedicated
+    /// `larp-panel` worker thread takes those timestamps and performs the
+    /// Medium panel refresh off the present thread (Darner 469a8bf).
     #[inline(never)]
     pub(crate) fn frame() {
         let size = Size::of(toggles());
@@ -455,16 +650,44 @@ mod sampler {
             super::super::painted::frame(PRESENTS.load(Ordering::Relaxed));
             return;
         }
+        if Size::of(TOGGLES.load(Ordering::Acquire)) != Size::Medium {
+            return;
+        }
+        {
+            let mut ends = ENDS.lock().unwrap_or_else(|e| e.into_inner());
+            if ends.len() < MAX_ENDS {
+                ends.push(Instant::now());
+            }
+        }
+        PANEL_THREAD.get_or_init(|| {
+            let _ = std::thread::Builder::new().name("larp-panel".into()).spawn(panel_thread);
+        });
+    }
+
+    fn panel_thread() {
+        loop {
+            std::thread::sleep(LOOK_EVERY);
+            let ends = std::mem::take(&mut *ENDS.lock().unwrap_or_else(|e| e.into_inner()));
+            if !ends.is_empty() {
+                take_frames(&ends);
+            }
+        }
+    }
+
+    fn take_frames(ends: &[Instant]) {
         let mut held = lock();
+        // Read under the lock F9 takes: a panel hidden meanwhile is not shown again.
         let t = TOGGLES.load(Ordering::Acquire);
+        let Some(&first) = ends.first() else {
+            return;
+        };
         if Size::of(t) != Size::Medium {
             return;
         }
-        let now = Instant::now();
         if held.as_ref().is_none_or(|s| s.session != session(t)) {
             *held = Some(Sampler {
                 session: session(t),
-                last: now,
+                last: first,
                 times: VecDeque::with_capacity(graph(COLUMNS) + 1),
                 minute: VecDeque::new(),
                 minute_ms: 0.0,
@@ -474,20 +697,11 @@ mod sampler {
             });
         }
         let s = held.as_mut().expect("made above");
-        if s.refreshed.is_some() {
-            let ms = now.duration_since(s.last).as_secs_f32() * 1000.0;
-            s.times.push_back(ms);
-            while s.times.len() > graph(s.columns) {
-                s.times.pop_front();
-            }
-            s.minute.push_back(ms);
-            s.minute_ms += ms;
-            while s.minute.len() > 1 && s.minute_ms - s.minute[0] >= LOWS_OVER_MS {
-                s.minute_ms -= s.minute.pop_front().unwrap_or(0.0);
-            }
+        for &at in ends {
+            s.note(at);
         }
-        s.last = now;
-        if s.refreshed.is_some_and(|at| now.duration_since(at) < REFRESH) {
+        let now = Instant::now();
+        if s.refreshed.is_some_and(|at| now.saturating_duration_since(at) < REFRESH) {
             return;
         }
         s.refreshed = Some(now);
@@ -498,6 +712,29 @@ mod sampler {
         let panel = s.panel().fit(s.columns);
         s.columns = panel.columns;
         super::super::show_in_corner(panel);
+    }
+
+    impl Sampler {
+        /// A frame that ended at `now`: its time into the graph and the minute's lows.
+        fn note(&mut self, now: Instant) {
+            let s = self;
+            if s.refreshed.is_some() {
+                let ms = now.saturating_duration_since(s.last).as_secs_f32() * 1000.0;
+                s.times.push_back(ms);
+                while s.times.len() > graph(s.columns) {
+                    s.times.pop_front();
+                }
+                s.minute.push_back(ms);
+                s.minute_ms += ms;
+                while s.minute.len() > 1 && s.minute_ms - s.minute[0] >= LOWS_OVER_MS {
+                    s.minute_ms -= s.minute.pop_front().unwrap_or(0.0);
+                }
+            }
+            s.last = now;
+            if s.refreshed.is_none() {
+                s.refreshed = Some(now.checked_sub(REFRESH).unwrap_or(now));
+            }
+        }
     }
 
     fn span(column: u16, text: impl Into<String>, tone: Tone) -> Span {

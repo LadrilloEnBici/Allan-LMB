@@ -615,6 +615,9 @@ fn read_with_effects(
     // dedicated variants built from the existing SDR composite sources.
     for path in paths {
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        if name.eq_ignore_ascii_case("MANIFEST.json") {
+            continue;
+        }
         let hdr = name.ends_with(".hdr.dxil");
         if hdr && !tonemap {
             let composite = name.strip_suffix(".pixel.hdr.dxil")
@@ -1645,6 +1648,16 @@ pub(crate) fn apply_with_meta(hash: &str, stage: &str, host: &mut HostShader) ->
     // skip on GPUs without Native16BitShaderOps so they fall back to the translated shader.
     if stage == "compute" && hash == "f8425d3c03df62a0" && !larp_shader::emit::host_native_16bit() {
         tracing::info!(hash, "shader replacement skipped: host lacks SM 6.2 native 16-bit ops");
+        return None;
+    }
+    // When Beer RR raw is armed or active, `f0c91b4d2578f5bf` (CS_GenerateMaterialMasks)
+    // carries translator-injected dither patches (`by_hash::rr_raw::MATERIAL`): keep the
+    // translated program instead of the hand-optimized HLSL replacement.
+    if stage == "compute"
+        && hash == "f0c91b4d2578f5bf"
+        && (crate::rrraw::state::armed() || crate::rrraw::state::wanted())
+    {
+        tracing::info!(hash, "shader replacement skipped: Beer RR raw uses translated material mask pass");
         return None;
     }
     let base = entry(hash, stage)?;

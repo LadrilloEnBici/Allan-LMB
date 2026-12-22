@@ -1755,26 +1755,49 @@ fn unpack(request: &Request, bc: u8, tables: Option<&Tables>, source: &[u8], out
         Some(tables) => stats::timed(Phase::Unpack, || bcpack::decode(bc, source, out, tables))
             .map(|()| out.len())
             .map_err(|e| fail(request, INVALID_DATA, &e.to_string())),
-        None => inflate(source, out).or_else(|hr| {
-            if request.options == ZLIB {
-                if let Some(file) = request.file_source() {
-                    // SAFETY: the queued request keeps the original handle live.
-                    let state = &unsafe { &*file }.state;
-                    let archive = state.id.as_ref().and_then(store::FileId::basename);
-                    match retry_archive(source, out, archive, request.offset, state.length().ok(), |bytes, offset| {
-                        read_exact_at(&state.file, bytes, offset)
-                    }) {
-                        Ok(n) => return Ok(n),
-                        Err(RetryError::Read { read, hr: retry_hr }) => {
-                            fail_with_read(request, retry_hr, "original-handle recovery read", Some(read));
+        None => {
+            let n = inflate(source, out).or_else(|hr| {
+                if request.options == ZLIB {
+                    if let Some(file) = request.file_source() {
+                        // SAFETY: the queued request keeps the original handle live.
+                        let state = &unsafe { &*file }.state;
+                        let archive = state.id.as_ref().and_then(store::FileId::basename);
+                        match retry_archive(source, out, archive, request.offset, state.length().ok(), |bytes, offset| {
+                            read_exact_at(&state.file, bytes, offset)
+                        }) {
+                            Ok(n) => return Ok(n),
+                            Err(RetryError::Read { read, hr: retry_hr }) => {
+                                fail_with_read(request, retry_hr, "original-handle recovery read", Some(read));
+                            }
+                            Err(RetryError::Decode) => {}
                         }
-                        Err(RetryError::Decode) => {}
                     }
                 }
+                Err(fail_with_read(request, hr, "zlib", Some(source.len())))
+            })?;
+            if ends_short(n, out.len()) {
+                tracing::warn!(
+                    name = text(request.name),
+                    offset = request.offset,
+                    source_size = request.source_size,
+                    wrote = n,
+                    destination_size = out.len(),
+                    "dstorage: a zlib stream ended short of its destination: the rest keeps what was there \
+                     (said for the first few)"
+                );
             }
-            Err(fail_with_read(request, hr, "zlib", Some(source.len())))
-        }),
+            Ok(n)
+        }
     }
+}
+
+/// Whether a stream that wrote `n` of `len` bytes is to be said: it left the
+/// destination's tail as it was, and a resource read over an older one then
+/// holds that one's pointers, already placed (Darner 074b180, #1175). Said for
+/// the first few of a run.
+fn ends_short(n: usize, len: usize) -> bool {
+    static SAID: AtomicU32 = AtomicU32::new(0);
+    n < len && SAID.fetch_add(1, Ordering::Relaxed) < 8
 }
 
 const ARCHIVE_RETRY_BYTES: usize = 4 << 20;
@@ -3468,6 +3491,14 @@ mod queue_tests {
         );
         larp_gpu::mips::release(handle);
         release(q);
+    }
+
+    #[test]
+    fn only_streams_that_end_short_are_said_and_only_the_first_few() {
+        assert!(!ends_short(64, 64));
+        assert!(!ends_short(0, 0));
+        assert_eq!((0..20).filter(|_| ends_short(63, 64)).count(), 8);
+        assert!(!ends_short(64, 64));
     }
 
     #[test]

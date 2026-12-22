@@ -648,19 +648,47 @@ fn taken() -> u64 {
     }
 }
 
+/// How long an upscaler/mode change must stay unchanged before requesting the
+/// title's frame reset (Darner 850db4e). Stepping through F10 modes otherwise
+/// triggers back-to-back render-target rebuilds that spike VRAM while old targets
+/// are still in flight.
+const SETTLE: std::time::Duration = std::time::Duration::from_millis(1200);
+
+/// Last asked upscaler/scale value and when it was first observed on the render thread.
+static SETTLING: Mutex<Option<(u64, std::time::Instant)>> = Mutex::new(None);
+
+/// Whether `asked` has remained unchanged for [`SETTLE`] at `now`.
+fn settled(since: &mut Option<(u64, std::time::Instant)>, asked: u64, now: std::time::Instant) -> bool {
+    match *since {
+        Some((was, at)) if was == asked => now.saturating_duration_since(at) >= SETTLE,
+        _ => {
+            *since = Some((asked, now));
+            false
+        }
+    }
+}
+
 /// The title's render thread begins a frame: while what is asked is not
 /// what the title was answered with, its request for the frame reset is
 /// raised, here and on this thread so that the frame's end finds it at its
 /// first test (module comment), and at every frame until the reset has
-/// taken it.
+/// taken it; once what is asked has stayed the same for [`SETTLE`] (boot
+/// resets still trigger immediately).
 pub fn render_frame_begins(token: u64) {
     if token == 0 {
         crate::rrraw::guides::surfaces::render_frame_begins();
     }
     let request = RESET_REQUEST.load(Relaxed);
     let taken = TAKEN.load(Relaxed);
+    let asked = asked_for();
     let boot_pending = BOOT_RESET_PENDING.load(Relaxed);
-    if request != 0 && ((taken != NOT_TAKEN && taken != asked_for()) || boot_pending) {
+    let mut since = SETTLING.lock().unwrap_or_else(|e| e.into_inner());
+    let mode_changed = taken != NOT_TAKEN && taken != asked;
+    if !mode_changed {
+        *since = None;
+    }
+    let ready = boot_pending || (mode_changed && settled(&mut since, asked, std::time::Instant::now()));
+    if request != 0 && ready {
         // SAFETY: the title's global in its mapped image, a byte its own
         // code sets to 1 (`frame_reset_request`) and reads on its update
         // and render threads.
@@ -6724,5 +6752,20 @@ mod sr_idle_tests {
         assert_eq!(resolve_upscaler(XESS, |u| matches!(u, DLSS | FSR | XESS)), XESS);
         // If no external upscaler is ready, fall back cleanly to OWN.
         assert_eq!(resolve_upscaler(DLSS, |_| false), OWN);
+    }
+
+    #[test]
+    fn stepping_through_the_modes_asks_for_one_reset() {
+        use super::settled;
+        let start = std::time::Instant::now();
+        let at = |ms: u64| start + std::time::Duration::from_millis(ms);
+        let mut since = None;
+        assert!(!settled(&mut since, 2, at(0)));
+        assert!(!settled(&mut since, 2, at(1100)));
+        // The next step before the first one settled: only it is asked for.
+        assert!(!settled(&mut since, 3, at(1150)));
+        assert!(!settled(&mut since, 3, at(2300)));
+        assert!(settled(&mut since, 3, at(2350)));
+        assert!(settled(&mut since, 3, at(2400)), "until the reset has taken it");
     }
 }

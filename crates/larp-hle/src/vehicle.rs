@@ -69,6 +69,10 @@ const MODEL_TYPE_MASK: u8 = 0x07;
 const MODEL_TYPE_VEHICLE: u8 = 5;
 const VEH_MODEL_TYPE_OFF: u64 = 0x1dc;
 const VEH_TYPE_AIRCRAFT_MASK: u32 = 0x62;
+/// The model's key (`u64 [+0x60]` of the model info), as `trainer::vehicles` lists them.
+const MODEL_KEY_OFF: u64 = 0x60;
+/// `wheelchair` (Darner 095813a): mouse buttons stay fire and aim instead of gas/brake.
+const WHEELCHAIR_KEY: u64 = 0x7f65_8022_2551_992e;
 /// The peds' component table: stride (u32), map (*u16), pools.
 const PED_COMP_STRIDE: usize = 0x0abb_eecc;
 const PED_COMP_MAP: usize = 0x0abb_eed8;
@@ -172,6 +176,9 @@ pub enum Seat {
     #[default]
     None,
     Driver,
+    /// In a wheelchair (Darner 095813a): nobody drives there, a mission has the player sit in it
+    /// and shoot, so mouse buttons stay fire and aim even with keyboard driving enabled.
+    Wheelchair,
     AircraftPilot,
     Passenger,
 }
@@ -379,8 +386,10 @@ pub fn seat() -> Seat {
                 match vehicle_ped_is_in(base, player, handle) {
                     None => Seat::None,
                     Some(veh) if is_driver_of(base, veh, player) => {
-                        if is_aircraft(veh) {
+                        if vehicle_type(veh).is_some_and(aircraft_type) {
                             Seat::AircraftPilot
+                        } else if model_key(veh) == Some(WHEELCHAIR_KEY) {
+                            Seat::Wheelchair
                         } else {
                             Seat::Driver
                         }
@@ -633,24 +642,49 @@ unsafe fn is_driver_of(base: usize, veh: u64, player: u64) -> bool {
     }
 }
 
+/// The vehicle's model info.
+///
 /// # Safety
 /// `veh` may be any value.
-unsafe fn is_aircraft(veh: u64) -> bool {
+unsafe fn vehicle_model(veh: u64) -> Option<u64> {
     let veh = veh & !0x0f;
     if !ptr_ok(veh) {
-        return false;
+        return None;
     }
     // SAFETY: the vehicle's model info, pointer-checked.
     unsafe {
         let model_info = ((veh + 0x20) as *const u64).read_unaligned();
-        if !ptr_ok(model_info)
-            || ((model_info + 0x99) as *const u8).read() & MODEL_TYPE_MASK != MODEL_TYPE_VEHICLE
-        {
-            return false;
-        }
-        let veh_type = ((model_info + VEH_MODEL_TYPE_OFF) as *const u32).read_unaligned();
-        veh_type <= 6 && (VEH_TYPE_AIRCRAFT_MASK >> veh_type) & 1 != 0
+        (ptr_ok(model_info)
+            && ((model_info + 0x99) as *const u8).read() & MODEL_TYPE_MASK == MODEL_TYPE_VEHICLE)
+            .then_some(model_info)
     }
+}
+
+/// # Safety
+/// `veh` may be any value.
+unsafe fn vehicle_type(veh: u64) -> Option<u32> {
+    // SAFETY: a vehicle's model info covers its type.
+    unsafe { vehicle_model(veh).map(|m| ((m + VEH_MODEL_TYPE_OFF) as *const u32).read_unaligned()) }
+}
+
+/// # Safety
+/// `veh` may be any value.
+unsafe fn model_key(veh: u64) -> Option<u64> {
+    // SAFETY: a vehicle's model info covers its key.
+    unsafe { vehicle_model(veh).map(|m| ((m + MODEL_KEY_OFF) as *const u64).read_unaligned()) }
+}
+
+/// Whether a vehicle of this type is flown.
+fn aircraft_type(veh_type: u32) -> bool {
+    veh_type <= 6 && (VEH_TYPE_AIRCRAFT_MASK >> veh_type) & 1 != 0
+}
+
+#[cfg(test)]
+/// # Safety
+/// `veh` may be any value.
+unsafe fn is_aircraft(veh: u64) -> bool {
+    // SAFETY: forwards to `vehicle_type`.
+    unsafe { vehicle_type(veh) }.is_some_and(aircraft_type)
 }
 
 /// # Safety
@@ -831,6 +865,28 @@ mod tests {
             assert_eq!(equipped_weapon_hash_in(base), Some(WEAPON_UNARMED_HASH));
             write_u32(&mut comp_pool, PED_WEAPON_HASH_OFF as usize, 0xd5dc_4865);
             assert_eq!(equipped_weapon_hash_in(base), Some(0xd5dc_4865));
+        }
+    }
+
+    #[test]
+    fn wheelchair_model_key_and_aircraft_types_decode_from_model_info() {
+        let mut vehicle = vec![0u8; 0x100];
+        let mut model = vec![0u8; 0x200];
+        model[0x99] = MODEL_TYPE_VEHICLE;
+        write_u64(&mut vehicle, 0x20, model.as_ptr() as u64);
+        write_u64(&mut model, MODEL_KEY_OFF as usize, WHEELCHAIR_KEY);
+        for (veh_type, aircraft) in [(0u32, false), (1, true), (5, true), (6, true), (7, false)] {
+            write_u32(&mut model, VEH_MODEL_TYPE_OFF as usize, veh_type);
+            // SAFETY: synthetic vehicle & model cover all read offsets.
+            unsafe {
+                assert_eq!(is_aircraft(vehicle.as_ptr() as u64), aircraft);
+                assert_eq!(model_key(vehicle.as_ptr() as u64), Some(WHEELCHAIR_KEY));
+            }
+        }
+        model[0x99] = 0;
+        // SAFETY: synthetic vehicle & model cover all read offsets.
+        unsafe {
+            assert_eq!(model_key(vehicle.as_ptr() as u64), None);
         }
     }
 }
