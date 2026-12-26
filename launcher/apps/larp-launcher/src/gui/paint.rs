@@ -1843,6 +1843,28 @@ impl AppState {
             self.mfg_controls(p, x + 48., report_y);
             report_y += 53.;
         }
+        self.button(
+            p,
+            TOOLS_BENCH_CITY,
+            Rect::new(x + 48., report_y, 386., 38.),
+            "Benchmark Ciudad + Tramo Rápido (FPS)",
+            false,
+        );
+        self.button(
+            p,
+            TOOLS_BENCH_TIMING,
+            Rect::new(x + 446., report_y, 386., 38.),
+            "GPU Timing · Top Shaders (ms)",
+            false,
+        );
+        self.button(
+            p,
+            TOOLS_BENCH_REPORT,
+            Rect::new(x + 844., report_y, 396., 38.),
+            "Ver reporte Benchmark / GPU",
+            false,
+        );
+        report_y += 48.;
         if let Some(path) = self.last_report.clone() {
             let t = fit(p, &format!("Last report · {}", path.display()), 860., 15.);
             label(p, &t, x + 48., report_y + 24., 15., SUB);

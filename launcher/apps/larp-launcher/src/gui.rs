@@ -177,6 +177,9 @@ const MFG_INSTALL: u32 = 2058;
 const MFG_REMOVE: u32 = 2059;
 const HEALTH_ROW: u32 = 2060;
 const MFG_DOWNLOAD: u32 = 2080;
+const TOOLS_BENCH_CITY: u32 = 2090;
+const TOOLS_BENCH_TIMING: u32 = 2091;
+const TOOLS_BENCH_REPORT: u32 = 2092;
 const ACH_ITEM_BASE: u32 = 2100;
 const CHOICE: u32 = 2700;
 const TEMPLATE: u32 = 3000;
@@ -2654,6 +2657,45 @@ impl AppState {
         match id {
             NAV..=28 => self.goto(PAGES[(id - NAV) as usize]),
             HOME_ACHIEVEMENTS_PILL | TOOLS_ACHIEVEMENTS => self.goto(Achievements),
+            TOOLS_BENCH_CITY => {
+                let cmd = self.root.join("BENCHMARK-CITY.cmd");
+                if cmd.is_file() {
+                    let _ = std::process::Command::new("cmd")
+                        .args(["/C", "start", "", &cmd.to_string_lossy()])
+                        .current_dir(&self.root)
+                        .spawn();
+                    self.toast("Iniciando Benchmark Ciudad + Tramo Rápido…".into(), None);
+                } else {
+                    self.toast("Falta BENCHMARK-CITY.cmd en la carpeta de Allan V3".into(), None);
+                }
+            }
+            TOOLS_BENCH_TIMING => {
+                let cmd = self.root.join("PROFILE-GPU-TIMING.cmd");
+                if cmd.is_file() {
+                    let _ = std::process::Command::new("cmd")
+                        .args(["/C", "start", "", &cmd.to_string_lossy()])
+                        .current_dir(&self.root)
+                        .spawn();
+                    self.toast("Iniciando Pase GPU Timing (Centro denso)…".into(), None);
+                } else {
+                    self.toast("Falta PROFILE-GPU-TIMING.cmd en la carpeta de Allan V3".into(), None);
+                }
+            }
+            TOOLS_BENCH_REPORT => {
+                let gpu_rep = self.root.join("logs").join("gpu-timing-summary.txt");
+                let city_rep = self.root.join("logs").join("bench-city-summary.txt");
+                let target = if gpu_rep.is_file() {
+                    gpu_rep
+                } else if city_rep.is_file() {
+                    city_rep
+                } else {
+                    self.root.join("logs")
+                };
+                let _ = std::process::Command::new("cmd")
+                    .args(["/C", "start", "", &target.to_string_lossy()])
+                    .spawn();
+                self.toast("Abriendo reporte de Benchmark / GPU Timing".into(), None);
+            }
             ACH_FILTER_BASE..=2012 => {
                 let idx = (id - ACH_FILTER_BASE) as usize;
                 if let Some(&filter) = AchievementFilter::ALL.get(idx) {
