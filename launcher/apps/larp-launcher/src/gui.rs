@@ -42,6 +42,7 @@ mod legacy_cache;
 mod mods_view;
 mod paint;
 mod rows;
+mod session_summary;
 pub mod smoke;
 #[cfg(test)]
 mod tests;
@@ -180,6 +181,9 @@ const MFG_DOWNLOAD: u32 = 2080;
 const TOOLS_BENCH_CITY: u32 = 2090;
 const TOOLS_BENCH_TIMING: u32 = 2091;
 const TOOLS_BENCH_REPORT: u32 = 2092;
+const HOME_SESSION_PILL: u32 = 2093;
+const SESSION_DISMISS: u32 = 2094;
+const SESSION_OPEN_LOG: u32 = 2095;
 const ACH_ITEM_BASE: u32 = 2100;
 const CHOICE: u32 = 2700;
 const TEMPLATE: u32 = 3000;
@@ -438,6 +442,8 @@ pub struct AppState {
     launch: Option<Launch>,
     launch_error: Option<String>,
     crash: Option<preflight::CrashDiagnosis>,
+    last_session: Option<session_summary::SessionSummary>,
+    show_session_summary: bool,
     pub hits: HitMap,
     displayed: larp_ui::primitives::Stamp,
     mask: u32,
@@ -566,6 +572,7 @@ impl AppState {
         let presets = preset_library::discover(&root);
         let cfg = LmbConfig::default();
         let pipeline = frontier::effective_pipeline(&root, &cfg, &hw);
+        let last_session = session_summary::load_latest(&root);
         let mut s = Self {
             local_app_data: if smoke {
                 Some(root.join("fixture-local"))
@@ -666,6 +673,8 @@ impl AppState {
             launch: None,
             launch_error: None,
             crash: None,
+            last_session,
+            show_session_summary: false,
             hits: HitMap::default(),
             displayed: Default::default(),
             mask: 0,
@@ -2081,9 +2090,11 @@ impl AppState {
         self.next_game_probe = Instant::now();
         self.reload_after_game();
         self.refresh_achievements();
+        self.last_session = session_summary::load_latest(&self.root);
         match launching::outcome(&self.root, code, started, canceled) {
             Outcome::Success => {
                 self.goto(Page::Home);
+                self.show_session_summary = self.last_session.is_some();
                 self.toast("Game closed · Settings reloaded".into(), None);
             }
             Outcome::Canceled => {
@@ -2695,6 +2706,25 @@ impl AppState {
                     .args(["/C", "start", "", &target.to_string_lossy()])
                     .spawn();
                 self.toast("Abriendo reporte de Benchmark / GPU Timing".into(), None);
+            }
+            HOME_SESSION_PILL => {
+                self.last_session = session_summary::load_latest(&self.root);
+                if self.last_session.is_some() {
+                    self.show_session_summary = true;
+                } else {
+                    self.toast("Todavía no hay logs de sesión para mostrar".into(), None);
+                }
+            }
+            SESSION_DISMISS => {
+                self.show_session_summary = false;
+            }
+            SESSION_OPEN_LOG => {
+                if let Some(s) = &self.last_session {
+                    let _ = std::process::Command::new("cmd")
+                        .args(["/C", "start", "", &s.log_path.to_string_lossy()])
+                        .current_dir(&self.root)
+                        .spawn();
+                }
             }
             ACH_FILTER_BASE..=2012 => {
                 let idx = (id - ACH_FILTER_BASE) as usize;

@@ -38,7 +38,7 @@ const GUARD_H: f32 = 88.;
 const OPTION_H: f32 = 31.;
 pub(super) const SIDE_X: f32 = 848.;
 pub(super) const SIDE_W: f32 = 392.;
-const TAB_W: [f32; TABS.len()] = [56., 78., 112., 76., 110., 106., 92., 58., 60.];
+const TAB_W: [f32; TABS.len()] = [64., 86., 122., 86., 122., 116., 104., 66., 68.];
 
 pub(super) fn ty(size: f32) -> TypeToken {
     let size = (size * 0.85).max(11.5);
@@ -69,9 +69,10 @@ pub(super) fn fit(p: &mut Painter, s: &str, w: f32, size: f32) -> String {
     }
     t
 }
-/// Flat Material Design 3 tonal surface — zero borders or heavy strokes.
+/// Material Design 3 tonal surface with subtle outline for crisp card separation.
 pub(super) fn boxy(p: &mut Painter, r: Rect, c: Rgba) {
     p.rect(r, c, 12.);
+    p.border(r, LINE.alpha(0.75), 1., 12., None);
 }
 fn health_detail(p: &mut Painter, panel: Rect, row_top: f32, check: &HealthCheck) {
     let w = panel.w - 20.;
@@ -253,8 +254,15 @@ impl AppState {
             PANEL_HIGH
         };
         p.rect(r, fill, radius);
-        let size = if id == PLAY { 19. } else { 14. };
-        let t = fit(p, s, r.w - 14., size);
+        if !(hot || active) && !(NAV..NAV + TABS.len() as u32).contains(&id) {
+            p.border(r, if hovered { PINK.alpha(0.55) } else { LINE.alpha(0.8) }, 1., radius, None);
+        }
+        let mut size = if id == PLAY { 19. } else if r.h <= 30. { 13. } else { 14. };
+        let pad = if id == PLAY { 44. } else { 20. };
+        while size > 11.5 && p.measure(s, ty(size), false) > r.w - pad {
+            size -= 0.5;
+        }
+        let t = fit(p, s, (r.w - pad + 4.).max(16.), size);
         p.text_center(
             &t,
             r.x + r.w * 0.5 + if id == PLAY { 10. } else { 0. },
@@ -320,21 +328,35 @@ impl AppState {
                 PANEL
             };
             p.rect(r, fill, 12.);
+            p.border(
+                r,
+                if on { PINK } else if hovered { PINK.alpha(0.45) } else { LINE.alpha(0.75) },
+                if on { 1.5 } else { 1. },
+                12.,
+                None,
+            );
+            if on {
+                p.rect(Rect::new(r.x + 12., r.y, r.w - 24., 3.), PINK, 2.);
+            }
             if rec {
-                let pill = Rect::new(r.x + 12., y + 10., 92., 18.);
+                let pill = Rect::new(r.x + 12., y + 10., 96., 18.);
                 p.rect(pill, AMBER.alpha(0.18), 9.);
                 p.text_center("RECOMMENDED", pill.x + pill.w * 0.5, pill.y + 13., ty(11.5), AMBER);
             }
             if on {
                 p.rect(Rect::new(r.right() - 22., y + 13., 8., 8.), PINK, 4.);
             }
-            let title = fit(p, name, r.w - 24., 16.);
+            let mut title_sz = 15.5;
+            while title_sz > 12. && p.measure(name, ty(title_sz), false) > r.w - 24. {
+                title_sz -= 0.5;
+            }
+            let title = fit(p, name, r.w - 24., title_sz);
             label(
                 p,
                 &title,
                 r.x + 14.,
                 y + 47.,
-                16.,
+                title_sz,
                 if on { PINK } else { WHITE },
             );
             let mut token = ty_reg(13.5);
@@ -485,6 +507,9 @@ impl AppState {
                 )
             }
         }
+        if self.show_session_summary {
+            self.paint_session_summary(&mut p, x, y, w as f32 / s, h as f32 / s);
+        }
         let err = p.error();
         packet.finish();
         packet.require_atlas(text.atlas());
@@ -502,10 +527,10 @@ impl AppState {
             BASE.with_alpha(252),
             0.,
         );
-        let badge = Rect::new(x + 40., y + 16., 76., 28.);
+        let badge = Rect::new(x + 40., y + 16., 94., 28.);
         p.rect(badge, PINK, 14.);
-        p.text_center("ALLAN V3", badge.x + badge.w * 0.5, y + 34., ty(12.5), DARK);
-        label(p, "LMB 0.8.1", badge.right() + 10., y + 35., 14., SUB);
+        p.text_center("ALLAN V3.6", badge.x + badge.w * 0.5, y + 34., ty(12.5), DARK);
+        label(p, "LMB 0.8.1 · 17 RT", badge.right() + 10., y + 35., 13.5, SUB);
         if (self.game_running && self.page != Page::Home) || self.launch.is_some() {
             self.banner_strip(p, Rect::new(x + 40., y + 62., 1200., 30.), &Banner {
                 text: "Game is running — edit settings in F10 (changes reload automatically when you exit)".into(),
@@ -628,7 +653,7 @@ impl AppState {
         } else {
             "Mods · Open Mods tab".to_string()
         };
-        let mods_pw = (p.measure(&mods_pill_text, ty(13.5), false) + 26.).clamp(196., 420.);
+        let mods_pw = (p.measure(&mods_pill_text, ty(13.), false) + 28.).clamp(196., 420.);
         self.button(
             p,
             HOME_MODS_PILL,
@@ -636,6 +661,19 @@ impl AppState {
             &mods_pill_text,
             self.cfg.mods.clean_launch,
         );
+        if let Some(session) = self.last_session.clone() {
+            let sp_text = session.pill_text();
+            let sp_w = (p.measure(&sp_text, ty(13.), false) + 32.).clamp(240., 560.);
+            let sp_r = Rect::new(x + 40., y + 396., sp_w, 34.);
+            let hov = self.highlighted(HOME_SESSION_PILL);
+            p.rect(sp_r, if hov { ACCENT_SOFT } else { PANEL_HIGH }, 17.);
+            p.border(sp_r, PINK.alpha(if hov { 0.95 } else { 0.55 }), 1., 17., None);
+            p.rect(Rect::new(sp_r.x + 12., sp_r.y + 13., 8., 8.), GREEN, 4.);
+            let sp_fit = fit(p, &sp_text, sp_r.w - 34., 13.);
+            label(p, &sp_fit, sp_r.x + 26., sp_r.y + 21.5, 13., WHITE);
+            p.hit(HOME_SESSION_PILL, Part::Button, sp_r);
+            self.mark(p, HOME_SESSION_PILL, sp_r);
+        }
         let mut slot = 0.;
         for b in self.banners() {
             let is_release_update = b
@@ -1638,11 +1676,11 @@ impl AppState {
     }
 
     fn tools(&mut self, p: &mut Painter, x: f32, y: f32) {
-        label(p, "Tools", x + 48., y + 140., 30., WHITE);
+        label(p, "Tools", x + 40., y + 104., 26., WHITE);
         let status_line = self.update_status_line();
-        let status_fit = fit(p, &status_line, 440., 15.);
+        let status_fit = fit(p, &status_line, 440., 14.);
         let status_col = if self.update.is_some() { CYAN } else { SUB };
-        p.text_right(&status_fit, x + 984., y + 141., ty(15.), status_col, false);
+        p.text_right(&status_fit, x + 990., y + 103., ty(14.), status_col, false);
         let check_label = if self.update_job.is_some() {
             "Checking…"
         } else {
@@ -1651,7 +1689,7 @@ impl AppState {
         self.button(
             p,
             UPDATE_CHECK,
-            Rect::new(x + 998., y + 118., 230., 36.),
+            Rect::new(x + 1004., y + 80., 236., 34.),
             check_label,
             self.update.is_some(),
         );
@@ -1714,14 +1752,14 @@ impl AppState {
         ];
         for (n, (id, title, sub)) in tiles.iter().enumerate() {
             let (col, row) = ((n % 3) as f32, (n / 3) as f32);
-            let r = Rect::new(x + 40. + col * 405., y + 136. + row * 84., 390., 74.);
+            let r = Rect::new(x + 40. + col * 405., y + 126. + row * 78., 390., 70.);
             self.tile(p, *id, r, title, sub);
             if *id == INCLUDE_SAVE {
                 let on = self.include_save;
                 self.toggle(p, INCLUDE_SAVE, r.right() - 58., r.y + 14., on);
             }
         }
-        let row1 = y + 136. + 4. * 84. + 8.;
+        let row1 = y + 126. + 4. * 78. + 10.;
         self.button(
             p,
             PRESET_IMPORT,
@@ -1791,8 +1829,8 @@ impl AppState {
                 p,
                 "2 MB Large Pages: Active",
                 lp_r.x + 16.,
-                lp_r.y + 28.,
-                15.,
+                lp_r.y + 24.,
+                14.5,
                 GREEN,
             );
         } else if matches!(
@@ -1838,33 +1876,33 @@ impl AppState {
                 false,
             );
         }
-        let mut report_y = row2 + 52.;
+        let mut report_y = row2 + 48.;
         if self.mfg_controls_visible() {
-            self.mfg_controls(p, x + 48., report_y);
-            report_y += 53.;
+            self.mfg_controls(p, x + 40., report_y);
+            report_y += 52.;
         }
         self.button(
             p,
             TOOLS_BENCH_CITY,
-            Rect::new(x + 48., report_y, 386., 38.),
-            "Benchmark Ciudad + Tramo Rápido (FPS)",
+            Rect::new(x + 40., report_y, 390., 38.),
+            "Benchmark Ciudad (FPS + Streaming)",
             false,
         );
         self.button(
             p,
             TOOLS_BENCH_TIMING,
-            Rect::new(x + 446., report_y, 386., 38.),
+            Rect::new(x + 445., report_y, 390., 38.),
             "GPU Timing · Top Shaders (ms)",
             false,
         );
         self.button(
             p,
             TOOLS_BENCH_REPORT,
-            Rect::new(x + 844., report_y, 396., 38.),
+            Rect::new(x + 850., report_y, 390., 38.),
             "Ver reporte Benchmark / GPU",
             false,
         );
-        report_y += 48.;
+        report_y += 46.;
         if let Some(path) = self.last_report.clone() {
             let t = fit(p, &format!("Last report · {}", path.display()), 860., 15.);
             label(p, &t, x + 48., report_y + 24., 15., SUB);
@@ -2200,5 +2238,126 @@ impl AppState {
             let r = Rect::new(x + 48. + col * 398., top + row * 62., 382., 50.);
             self.button(p, CRASH + i as u32, r, fix.label(), fix.recommended(&diag));
         }
+    }
+    fn paint_session_summary(&mut self, p: &mut Painter, x: f32, y: f32, vw: f32, vh: f32) {
+        let Some(s) = self.last_session.clone() else {
+            return;
+        };
+        // Full-window translucent obsidian scrim
+        p.rect(Rect::new(0., 0., vw, vh), BASE.with_alpha(210), 0.);
+        let card = Rect::new(x + 210., y + 110., 860., 560.);
+        p.rect(card, PANEL, 16.);
+        p.border(card, PINK.alpha(0.65), 1.5, 16., None);
+        p.rect(Rect::new(card.x + 24., card.y, card.w - 48., 3.), PINK, 2.);
+
+        // Header
+        label(p, "RESUMEN DE SESIÓN", card.x + 28., card.y + 34., 12.5, PINK);
+        let mins = (s.duration_secs / 60.).floor() as u32;
+        let secs = (s.duration_secs % 60.).round() as u32;
+        let title = format!("{}  ·  {}m {:02}s", s.source_label, mins, secs);
+        let title_fit = fit(p, &title, 560., 22.);
+        label(p, &title_fit, card.x + 28., card.y + 62., 22., WHITE);
+
+        // Active engine stack pill
+        let stack = fit(p, &s.stack_tag, 420., 12.5);
+        let sw = (p.measure(&stack, ty(12.5), false) + 22.).min(440.);
+        let sr = Rect::new(card.right() - sw - 28., card.y + 24., sw, 26.);
+        p.rect(sr, ACCENT_SOFT, 13.);
+        p.border(sr, PINK.alpha(0.45), 1., 13., None);
+        p.text_center(&stack, sr.x + sr.w * 0.5, sr.y + 17., ty(12.5), PINK);
+
+        // 4 KPI Metric Cards (2x2 grid)
+        let kpi_w = 392.;
+        let kpi_h = 98.;
+        let kpi_y1 = card.y + 84.;
+        let kpi_y2 = kpi_y1 + kpi_h + 12.;
+
+        // KPI 1: FPS Nativo + Display FG
+        let k1 = Rect::new(card.x + 28., kpi_y1, kpi_w, kpi_h);
+        boxy(p, k1, PANEL_HIGH);
+        label(p, "RENDIMIENTO (FPS)", k1.x + 16., k1.y + 24., 12., SUB);
+        let fps_big = if let Some(disp) = s.avg_display_fps {
+            format!("{:.1} nativo  ·  {:.1} FG", s.avg_native_fps, disp)
+        } else {
+            format!("{:.1} fps promedio", s.avg_native_fps)
+        };
+        let fps_big_fit = fit(p, &fps_big, k1.w - 32., 20.);
+        label(p, &fps_big_fit, k1.x + 16., k1.y + 56., 20., GREEN);
+        let fps_sub = format!("Preparación CPU {:.1} ms  ·  Espera GPU {:.1} ms", s.avg_prep_ms, s.avg_gpu_wait_ms);
+        let fps_sub_fit = fit(p, &fps_sub, k1.w - 32., 12.5);
+        p.text(&fps_sub_fit, k1.x + 16., k1.y + 80., ty_reg(12.5), SUB, false);
+
+        // KPI 2: Frametimes
+        let k2 = Rect::new(k1.right() + 20., kpi_y1, kpi_w, kpi_h);
+        boxy(p, k2, PANEL_HIGH);
+        label(p, "FRAMETIMES (MS)", k2.x + 16., k2.y + 24., 12., SUB);
+        let ft_big = format!("p50 {:.1}  ·  p95 {:.1}  ·  p99 {:.1} ms", s.median_ms, s.p95_ms, s.p99_ms);
+        let ft_big_fit = fit(p, &ft_big, k2.w - 32., 18.);
+        label(p, &ft_big_fit, k2.x + 16., k2.y + 56., 18., WHITE);
+        let ft_sub = format!("Peor pico registrado: {:.1} ms", s.worst_ms);
+        let ft_sub_fit = fit(p, &ft_sub, k2.w - 32., 12.5);
+        p.text(&ft_sub_fit, k2.x + 16., k2.y + 80., ty_reg(12.5), if s.worst_ms > 150. { AMBER } else { SUB }, false);
+
+        // KPI 3: Stutters
+        let k3 = Rect::new(card.x + 28., kpi_y2, kpi_w, kpi_h);
+        boxy(p, k3, PANEL_HIGH);
+        label(p, "STUTTERS EN PANTALLA", k3.x + 16., k3.y + 24., 12., SUB);
+        let st_big = format!("{} (>50 ms)  ·  {} (>100 ms)", s.stutters_50ms, s.stutters_100ms);
+        let st_col = if s.stutters_100ms == 0 { GREEN } else if s.stutters_100ms <= 5 { AMBER } else { PINK };
+        let st_big_fit = fit(p, &st_big, k3.w - 32., 18.);
+        label(p, &st_big_fit, k3.x + 16., k3.y + 56., 18., st_col);
+        let st_sub = if s.stutters_100ms == 0 {
+            "Sin tirones graves (>100 ms) durante gameplay"
+        } else {
+            "Revisá streaming / VRAM si hubo tirones largos"
+        };
+        let st_sub_fit = fit(p, st_sub, k3.w - 32., 12.5);
+        p.text(&st_sub_fit, k3.x + 16., k3.y + 80., ty_reg(12.5), SUB, false);
+
+        // KPI 4: VRAM & RT Pool
+        let k4 = Rect::new(k3.right() + 20., kpi_y2, kpi_w, kpi_h);
+        boxy(p, k4, PANEL_HIGH);
+        label(p, "MEMORIA VRAM & RAY TRACING", k4.x + 16., k4.y + 24., 12., SUB);
+        let vram_pct = if s.vram_budget_mib > 0. { (s.peak_vram_mib / s.vram_budget_mib * 100.).round() } else { 0. };
+        let vr_big = format!("{:.2} / {:.2} GB  ({:.0}%)", s.peak_vram_mib / 1024., s.vram_budget_mib / 1024., vram_pct);
+        let vr_col = if s.vram_tier == "critical" { PINK } else if s.vram_tier == "hot" { AMBER } else { GREEN };
+        let vr_big_fit = fit(p, &vr_big, k4.w - 32., 18.);
+        label(p, &vr_big_fit, k4.x + 16., k4.y + 56., 18., vr_col);
+        let vr_sub = format!("Pool RT pico: {:.0} MB  ·  Tier: {}", s.peak_rt_mib, s.vram_tier);
+        let vr_sub_fit = fit(p, &vr_sub, k4.w - 32., 12.5);
+        p.text(&vr_sub_fit, k4.x + 16., k4.y + 80., ty_reg(12.5), SUB, false);
+
+        // Shader Timing Section
+        let sh_box = Rect::new(card.x + 28., kpi_y2 + kpi_h + 14., card.w - 56., 168.);
+        boxy(p, sh_box, PANEL_LOW);
+        label(p, "TIMING DE SHADERS (TOP GPU MS)", sh_box.x + 16., sh_box.y + 24., 12., PINK);
+        if s.top_shaders.is_empty() {
+            p.wrap(
+                "Todavía no hay un pase de GPU Timing guardado. Tocá 'GPU Timing (ms)' para medir cuánto tarda cada shader en el centro de Vice City.",
+                sh_box.x + 16.,
+                sh_box.y + 54.,
+                sh_box.w - 32.,
+                ty_reg(13.5),
+                SUB,
+            );
+        } else {
+            let max_ms = s.top_shaders.iter().map(|e| e.ms).fold(1.0f32, f32::max);
+            for (i, sh) in s.top_shaders.iter().take(5).enumerate() {
+                let ry = sh_box.y + 42. + i as f32 * 24.;
+                let nm = fit(p, &sh.name, 460., 12.5);
+                p.text(&nm, sh_box.x + 16., ry + 11., ty_reg(12.5), WHITE, false);
+                let bar_bg = Rect::new(sh_box.x + 492., ry + 3., 210., 8.);
+                p.rect(bar_bg, LINE, 4.);
+                let frac = (sh.ms / max_ms).clamp(0.05, 1.0);
+                p.rect(Rect::new(bar_bg.x, bar_bg.y, bar_bg.w * frac, bar_bg.h), PINK, 4.);
+                p.text_right(&format!("{:.2} ms", sh.ms), sh_box.right() - 16., ry + 11., ty(12.5), AMBER, true);
+            }
+        }
+
+        // Footer Actions
+        let btn_y = card.bottom() - 52.;
+        self.button(p, TOOLS_BENCH_TIMING, Rect::new(card.x + 28., btn_y, 210., 36.), "Correr GPU Timing", false);
+        self.button(p, SESSION_OPEN_LOG, Rect::new(card.x + 248., btn_y, 160., 36.), "Abrir log", false);
+        self.button(p, SESSION_DISMISS, Rect::new(card.right() - 158., btn_y, 130., 36.), "Cerrar", true);
     }
 }
