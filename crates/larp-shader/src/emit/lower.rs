@@ -1070,8 +1070,10 @@ struct Lower<'a> {
     /// `by_hash::SNAPSHOT_LANE_READS`: the lane reads served from snapshots ([`snapshot_reads`])
     /// and the first of their LDS dwords (64 per value).
     snap: (Snapshots, u32),
-    /// `by_hash::SHADOW_ATLAS_LAYOUT`: rewrite shadow-atlas packing/unpacking to `value << 2 | class`.
+    /// `by_hash::SHADOW_ATLAS_LAYOUT`: rewrite shadow-atlas packing/unpacking as `shadow_atlas_pack`.
     shadow_atlas: bool,
+    shadow_atlas_roots: &'static [usize],
+    shadow_atlas_sum: Option<usize>,
     /// `by_hash::SUBMERGED_VOLUME_COLUMNS`: partition 3D volume stores across owned XY columns.
     submerged_volume_columns: bool,
     /// Entry-block `pixelUV` IR values `(x, y)` captured for `submerged_volume_columns`.
@@ -6414,6 +6416,8 @@ impl<'a> Lower<'a> {
             xclosing: false,
             snap,
             shadow_atlas: super::by_hash::current_lowering().shadow_atlas,
+            shadow_atlas_roots: super::by_hash::current_lowering().shadow_atlas_roots,
+            shadow_atlas_sum: super::by_hash::current_lowering().shadow_atlas_sum,
             submerged_volume_columns: super::by_hash::current_lowering().submerged_volume_columns,
             submerged_pixel_uv: None,
             decal_finite_math: super::by_hash::current_lowering().decal_finite_math,
@@ -11360,8 +11364,9 @@ impl<'a> Lower<'a> {
     }
 
     /// The value the atlas holds for the title's `root`, `round(63 sqrt(v))`: `round(63 v)`, which
-    /// the tiled lighting reads as the visibility itself. At most 63: the two denoise programs
-    /// store a sum of nine visibilities in some lanes, which runs over the byte.
+    /// the tiled lighting reads as the visibility itself. At most 63, which every root of a
+    /// visibility is (the two denoise programs' sums of nine are made means where they are added,
+    /// `shadow_atlas_sum`).
     fn shadow_atlas_linear(&mut self, root: V) -> V {
         let c = self.cur;
         let i32t = self.s.t.i32;
@@ -11384,6 +11389,37 @@ impl<'a> Lower<'a> {
         let half = self.s.m.f32(0.5f32.to_bits());
         let up = self.s.m.bin(c, Bin::Add, root, half);
         self.s.m.cast(c, Cast::FpToUi, up, self.s.t.i32)
+    }
+
+    /// The atlas' byte for the title's `root` and `class` (`shadow_atlas.hlsli`): the visibility above
+    /// a code of the class, which is `(class + 1) & 3` below one half and the class from there up. The
+    /// tiled lighting reads the code as light too: so a dark pixel is 0 whatever its class, as a tile
+    /// with no atlas block is, and reads back as class 3; a lit one at rest is 255.
+    /// The replacements also keep class 0 in two dark corners of a tile, as the byte 1, which reads back
+    /// as class 0 here too; this one knows no place in the tile and writes 0 there.
+    fn shadow_atlas_pack(&mut self, root: V, class: V) -> V {
+        let c = self.cur;
+        let value = self.shadow_atlas_linear(root);
+        let (k1, k2, k3, k32) = (self.s.m.i32(1), self.s.m.i32(2), self.s.m.i32(3), self.s.m.i32(32));
+        let dark = self.s.m.cmp(c, pred::IULT, value, k32);
+        let next = self.s.m.bin(c, Bin::Add, class, k1);
+        let code = self.s.m.select(c, dark, next, class);
+        let code = self.s.m.bin(c, Bin::And, code, k3);
+        let high = self.s.m.bin(c, Bin::Shl, value, k2);
+        let byte = self.s.m.bin(c, Bin::Or, high, code);
+        let k0 = self.s.m.i32(0);
+        let none = self.s.m.cmp(c, pred::EQ, value, k0);
+        self.s.m.select(c, none, k0, byte)
+    }
+
+    /// The class of an atlas `byte`, [`Self::shadow_atlas_pack`]'s.
+    fn shadow_atlas_class(&mut self, byte: V) -> V {
+        let c = self.cur;
+        let (k3, k128) = (self.s.m.i32(3), self.s.m.i32(128));
+        let dark = self.s.m.cmp(c, pred::IULT, byte, k128);
+        let back = self.s.m.bin(c, Bin::Add, byte, k3);
+        let code = self.s.m.select(c, dark, back, byte);
+        self.s.m.bin(c, Bin::And, code, k3)
     }
 
     /// Anchors the shadow-atlas writer pack `v_lshl_or_b32 dst, class, 6, val` to the
@@ -16302,6 +16338,11 @@ impl<'a> Lower<'a> {
                     bb = self.s.m.select(c, finite, bb, zero);
                 }
                 let r = match name {
+                    "v_add_f32" if self.shadow_atlas_sum == Some(inst.machine.offset) => {
+                        let sum = self.s.m.bin(c, Bin::Add, a, bb);
+                        let ninth = self.s.m.f32((1.0f32 / 9.0).to_bits());
+                        self.s.m.bin(c, Bin::Mul, sum, ninth)
+                    }
                     "v_add_f32" => self.s.m.bin(c, Bin::Add, a, bb),
                     "v_sub_f32" => self.s.m.bin(c, Bin::Sub, a, bb),
                     "v_subrev_f32" => self.s.m.bin(c, Bin::Sub, bb, a),
@@ -18157,6 +18198,10 @@ impl<'a> Lower<'a> {
             "v_lshlrev_b32" | "v_lshrrev_b32" | "v_ashrrev_i32" => {
                 let (sh, a) = (s(self, 0)?, s(self, 1)?);
                 let sh = m31(self, sh);
+                if name == "v_lshlrev_b32" && self.shadow_atlas_roots.contains(&inst.machine.offset) {
+                    let class = k(self, 0);
+                    return Ok(self.shadow_atlas_pack(a, class));
+                }
                 let op = match name {
                     "v_lshlrev_b32" => Bin::Shl,
                     "v_lshrrev_b32" => Bin::LShr,
@@ -18172,12 +18217,10 @@ impl<'a> Lower<'a> {
                         if name == "v_lshl_or_b32"
                             && self.shadow_atlas_write_match(self.cur_ir, self.cur_inst)
                         {
-                            let k2 = k(self, 2);
-                            let k3 = k(self, 3);
-                            let cls = self.s.m.bin(c, Bin::And, a, k3);
-                            let linear = self.shadow_atlas_linear(d);
-                            let shifted = self.s.m.bin(c, Bin::Shl, linear, k2);
-                            return Ok(self.s.m.bin(c, Bin::Or, shifted, cls));
+                            return Ok(self.shadow_atlas_pack(d, a));
+                        }
+                        if name == "v_lshl_or_b32" && self.shadow_atlas_roots.contains(&inst.machine.offset) {
+                            return Ok(self.shadow_atlas_pack(a, d));
                         }
                         let b = m31(self, b);
                         let t = self.s.m.bin(c, Bin::Shl, a, b);
@@ -18227,8 +18270,7 @@ impl<'a> Lower<'a> {
             "v_bfe_u32" | "v_bfe_i32" => {
                 let (a, off, w) = (s(self, 0)?, s(self, 1)?, s(self, 2)?);
                 if name == "v_bfe_u32" && self.shadow_atlas_read_kind(self.cur_ir, self.cur_inst) == Some(false) {
-                    let k3 = k(self, 3);
-                    return Ok(self.s.m.bin(c, Bin::And, a, k3));
+                    return Ok(self.shadow_atlas_class(a));
                 }
                 self.bfe_u5(a, off, w, name == "v_bfe_i32")
             }
@@ -20440,20 +20482,15 @@ impl<'a> Lower<'a> {
         if count == 0 {
             return false;
         }
+        self.read_as_int((0..count).filter_map(|k| inst.write(Reg::V(reg + k))))
+    }
+
+    /// Whether `values` are consumed exclusively as integers, by one instruction at least.
+    fn read_as_int(&self, values: impl Iterator<Item = Value>) -> bool {
         let p = self.x.p;
         let r = &self.readers;
         let mut seen = HashSet::default();
-        let mut work = Vec::new();
-        for k in 0..count {
-            if let Some(v) = inst.write(Reg::V(reg + k))
-                && seen.insert(v)
-            {
-                work.push(v);
-            }
-        }
-        if work.is_empty() {
-            return false;
-        }
+        let mut work: Vec<Value> = values.filter(|&v| seen.insert(v)).collect();
         let mut saw_int = false;
         while let Some(val) = work.pop() {
             for &phi in r.phis.get(&val).into_iter().flatten() {
@@ -20655,9 +20692,19 @@ impl<'a> Lower<'a> {
             .copied()
             .ok_or("an untracked buffer")?;
         let used = self.used_kind(src);
+        // The shadow passes' tile list, an R32_UINT view of packed coordinates and flags at
+        // [`SHADOW_TILE_LIST`]: a float handle on it reads what the driver makes of the mismatch. A
+        // program not listed by hash is taken to read that list where it loads one channel there and
+        // uses it as an integer alone, which no use of a float view does.
+        let reads_tiles = |l: &Self| {
+            name == "buffer_load_format_x"
+                && matches!(data, Some(Operand::Vector { reg, .. }) if l.read_as_int(inst.write(Reg::V(*reg)).into_iter()))
+        };
         let scalar_uint = typed && !d16 && used.is_some_and(|u| {
+            let place = (u.user_data, u.table_offset_dwords);
             u.kind == ResourceType::Uav
-                && super::by_hash::current_lowering().uint_buffer == Some((u.user_data, u.table_offset_dwords))
+                && (super::by_hash::current_lowering().uint_buffer == Some(place)
+                    || place == SHADOW_TILE_LIST && reads_tiles(self))
                 && self.table_place(src).is_some_and(|(_, dword)| dword == u.table_offset_dwords)
         });
         // Sixteen bits a channel through a view loaded from a fixed place of
@@ -22299,6 +22346,10 @@ fn operand_has_reg(op: Operand, r: Reg) -> bool {
         _ => false,
     }
 }
+
+/// Where the title's tiled shadow programs find their tile list: user data 4, dword 0x780 / 4 of the
+/// table.
+const SHADOW_TILE_LIST: (u8, u32) = (4, 480);
 
 /// Whether `u` copies, selects, or applies type-neutral bitwise/lane-shuffle
 /// ops to `regs` without implying either float or integer interpretation on its

@@ -744,8 +744,51 @@ impl TablePlan {
     }
 }
 
+/// Whether the records of [`ended_entries`] get views with an end: on unless
+/// `LARP_HIT_RECORD_ENDS=0` (or another off word).
+///
+/// Adapted from LarpCity `#1150` (`gamingwithhomie`, idea: `ZakME (clubsandwich)`,
+/// `GPL-3.0-or-later`).
+fn parse_hit_record_ends(raw: Option<&std::ffi::OsStr>) -> bool {
+    const WORDS: &[&str] = &["0", "off", "false", "no", "1", "on", "true", "yes"];
+    !matches!(
+        larp_core::switch::word_in("LARP_HIT_RECORD_ENDS", raw, WORDS),
+        Some("0" | "off" | "false" | "no")
+    )
+}
+
+fn hit_record_ends() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| parse_hit_record_ends(std::env::var_os("LARP_HIT_RECORD_ENDS").as_deref()))
+}
+
+/// The table entries (root parameter, entry) whose reads may pass the end of the title's view
+/// and rely on the zeros the console gives there. A buffer view named by its bytes' place has no
+/// end (`larp_shader::emit::BYTES_IN_HEAP`): such a read would return whatever memory follows.
+///
+/// They are the 64-byte records of the programs that look up what a ray hit: an object drawn in
+/// a batch reads its paint there by its number in the batch, and where the batch has no paint of
+/// its own the title binds one record, so that every object but the first reads past it. The
+/// programs are known by the two lists of the scene's records that only they read, of 68 and of
+/// 116 bytes each.
+fn ended_entries(table_used: &[larp_shader::UsedResource]) -> Vec<(u8, u32)> {
+    let records = |stride| {
+        table_used
+            .iter()
+            .filter(move |u| u.kind == larp_shader::ResourceType::Srv && u.stride == stride)
+    };
+    if records(68).next().is_none() || records(116).next().is_none() {
+        return Vec::new();
+    }
+    records(64).map(|u| (u.slot, u.table_offset_dwords / 8)).collect()
+}
+
 impl Plan {
     pub(crate) fn of(t: &Translated) -> Plan {
+        Self::of_with(t, hit_record_ends())
+    }
+
+    fn of_with(t: &Translated, end_hit_records: bool) -> Plan {
         use larp_shader::RootType;
         use larp_shader::emit::{SLOT_MEMORY, SLOT_TABLES, USER_VIEW_BIAS, sites};
         let host = &t.host;
@@ -762,6 +805,7 @@ impl Plan {
                 .map(|u| (u.slot, u.dword));
         }
         let table_used: Vec<_> = t.used.iter().filter(|u| u.root == RootType::Table).copied().collect();
+        let ended = if end_hit_records { ended_entries(&table_used) } else { Vec::new() };
         let mut slots: Vec<u8> = host
             .user_data
             .iter()
@@ -822,7 +866,13 @@ impl Plan {
                     half_dwords,
                     slot_bits: {
                         let mut bits = Vec::new();
-                        for v in host.slot_views.iter().filter(|v| v.0 == slot && v.1 != larp_shader::emit::EVERY_ENTRY) {
+                        for v in host
+                            .slot_views
+                            .iter()
+                            .filter(|v| v.1 != larp_shader::emit::EVERY_ENTRY)
+                            .chain(&ended)
+                            .filter(|v| v.0 == slot)
+                        {
                             let at = v.1 as usize / 64;
                             if bits.len() <= at {
                                 bits.resize(at + 1, 0u64);
@@ -3874,6 +3924,69 @@ mod mesh_fallback_cache_tests {
         assert!(is_transient_pso_error(0x8007_000Eu32 as i32));
         assert!(is_transient_pso_error(0x887A_0005u32 as i32));
         assert!(!is_transient_pso_error(0x8007_0057u32 as i32));
+    }
+
+    /// Only the programs that read the scene's records of 68 and of 116 bytes get a view of their
+    /// own for each list of 64-byte records.
+    #[test]
+    fn programs_that_look_up_ray_hits_get_an_end_on_their_64_byte_records() {
+        use larp_shader::ResourceType::{Srv, Uav};
+        let list = |kind, slot, entry: u32, stride| larp_shader::UsedResource {
+            kind,
+            root: larp_shader::RootType::Table,
+            table_offset_dwords: entry * 8,
+            lower_bound: entry,
+            stride,
+            dwords: 8,
+            user_data: 0,
+            slot,
+        };
+        let bits = |used: &[larp_shader::UsedResource], slot_views: &[(u8, u32)], end_hit_records: bool| {
+            let mut entries: Vec<(u8, usize)> = slot_views.iter().map(|&(s, e)| (s, e as usize)).collect();
+            if end_hit_records {
+                entries.extend(ended_entries(used).into_iter().map(|(s, e)| (s, e as usize)));
+            }
+            entries.sort_unstable();
+            entries.dedup();
+            entries
+        };
+        let lookup = [
+            list(Srv, 2, 7, 64),
+            list(Srv, 2, 13, 4),
+            list(Srv, 2, 28, 116),
+            list(Srv, 2, 29, 68),
+            list(Srv, 2, 70, 64),
+            list(Uav, 2, 31, 64),
+            list(Srv, 3, 5, 64),
+        ];
+        assert_eq!(bits(&lookup, &[], true), [(2, 7), (2, 70), (3, 5)]);
+        // The entries the program itself takes as slots stay beside them.
+        assert_eq!(bits(&lookup, &[(2, 13), (2, 7)], true), [(2, 7), (2, 13), (2, 70), (3, 5)]);
+        // LARP_HIT_RECORD_ENDS=0 leaves only the shader's own slot views.
+        assert_eq!(bits(&lookup, &[], false), []);
+        assert_eq!(bits(&lookup, &[(2, 13)], false), [(2, 13)]);
+        // Without one of the two lists the program looks no hit up, though it reads the same paint.
+        for left_out in [2, 3] {
+            let mut draw = lookup.to_vec();
+            draw.remove(left_out);
+            assert_eq!(bits(&draw, &[], true), []);
+            assert_eq!(bits(&draw, &[(2, 13)], true), [(2, 13)]);
+        }
+        // A written list of the right size is not one of the scene's.
+        let mut written = lookup;
+        written[2].kind = Uav;
+        assert_eq!(bits(&written, &[], true), []);
+    }
+
+    #[test]
+    fn hit_record_ends_switch_is_on_by_default_and_turns_off_on_off_words() {
+        use std::ffi::OsStr;
+        for raw in [None, Some(""), Some("  "), Some("1"), Some("on"), Some("TRUE"), Some(" yes "), Some("garbage")] {
+            assert!(parse_hit_record_ends(raw.map(OsStr::new)), "{raw:?}");
+        }
+        for raw in [Some("0"), Some("off"), Some("OFF"), Some(" false "), Some("No"), Some("0\r")] {
+            assert!(!parse_hit_record_ends(raw.map(OsStr::new)), "{raw:?}");
+        }
     }
 }
 

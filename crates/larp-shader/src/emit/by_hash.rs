@@ -620,6 +620,21 @@ const SHADOW_ATLAS_LAYOUT: &[u64] = &[
     0xc078_2359_1d4c_66c0,
 ];
 
+/// The shifts (`v_lshlrev_b32 .., 2, root`, `v_lshl_or_b32 .., root, 2, class`: [`code`](CODE)'s, for
+/// `round(63 v) << 2 | class`) whose value is still the title's `round(63 sqrt(v))`, by offset: the
+/// lowering squares it. e6ac855a4cddb16d, CS_TraceShadowRays_ScreenSpaceOnlyCheckerboard: the lane's
+/// own value and the other pixel's of its checkerboard pair, so that both take one layout.
+/// eb9a057a81d18c42, CS_TraceShadowRays_ScreenSpaceOnlyFullRes: its one value, class 0.
+const SHADOW_ATLAS_ROOTS: &[(u64, &[usize])] = &[
+    (0xe6ac_855a_4cdd_b16d, &[0x6cec, 0x6f94]),
+    (0xeb9a_057a_81d1_8c42, &[0x60ec]),
+];
+
+/// The last of the eight additions of the two local shadow filters' wide path, by offset: it leaves
+/// the sum of nine visibilities, of which the atlas has to hold the mean (the sum of nine lit pixels
+/// is 189 in the title's six bits).
+const SHADOW_ATLAS_SUMS: &[(u64, usize)] = &[(0xb1eb_5db3_61c1_0621, 0x2418), (0xc078_2359_1d4c_66c0, 0x23e0)];
+
 /// Submerged volume transmission compute pass that partitions 3D volume XY columns by dispatch
 /// group using shared half-open cell boundaries for non-native render/volume aspect ratios.
 const SUBMERGED_VOLUME_COLUMNS: u64 = 0x926c_46ba_b3b8_6bd6;
@@ -674,6 +689,10 @@ pub(super) struct Lowering {
     pub snapshots: bool,
     /// [`SHADOW_ATLAS_LAYOUT`]: rewrite shadow-atlas packing/unpacking to `value << 2 | class`.
     pub shadow_atlas: bool,
+    /// [`SHADOW_ATLAS_ROOTS`].
+    pub shadow_atlas_roots: &'static [usize],
+    /// [`SHADOW_ATLAS_SUMS`].
+    pub shadow_atlas_sum: Option<usize>,
     /// [`SUBMERGED_VOLUME_COLUMNS`]: partition 3D volume XY columns by dispatch group.
     pub submerged_volume_columns: bool,
     /// [`DECAL_FINITE_MATH`]: 0 off, 1 guard `rsq`/`sqrt`.
@@ -707,6 +726,8 @@ fn lowering_of(h: u64) -> Lowering {
             .then_some((4, 480)),
         snapshots: SNAPSHOT_LANE_READS.contains(&h),
         shadow_atlas: SHADOW_ATLAS_LAYOUT.contains(&h),
+        shadow_atlas_roots: SHADOW_ATLAS_ROOTS.iter().find(|e| e.0 == h).map_or(&[], |e| e.1),
+        shadow_atlas_sum: SHADOW_ATLAS_SUMS.iter().find(|e| e.0 == h).map(|e| e.1),
         submerged_volume_columns: h == SUBMERGED_VOLUME_COLUMNS,
         decal_finite_math: DECAL_FINITE_MATH.iter().find(|e| e.0 == h).map_or(0, |e| e.1),
         decal_guarded_reciprocals: DECAL_GUARDED_RECIPROCALS.iter().find(|e| e.0 == h).map_or(&[], |e| e.1),
@@ -731,6 +752,8 @@ thread_local! {
             uint_buffer: None,
             snapshots: false,
             shadow_atlas: false,
+            shadow_atlas_roots: &[],
+            shadow_atlas_sum: None,
             submerged_volume_columns: false,
             decal_finite_math: 0,
             decal_guarded_reciprocals: &[],
@@ -1021,7 +1044,7 @@ const SCOPED_DOMAIN: &[u8] = b"larp-scoped-v1";
 const OVERRIDE_DOMAIN: &[u8] = b"override-v1";
 /// Sub-tags used inside the tag-4 [`Lowering`] record in [`rules_for_in`].
 #[cfg(test)]
-const LOWERING_SUB_TAGS: &[u64] = &[8, 9, 10, 18, 19, 20, 21, 22, 40];
+const LOWERING_SUB_TAGS: &[u64] = &[8, 9, 10, 18, 19, 20, 21, 22, 23, 24, 40];
 
 #[cfg(test)]
 const TOP_LEVEL_TAGS: &[u64] = &[
@@ -1195,6 +1218,8 @@ fn rules_for_in(container: &[u8], sound_legacy_muls: &[u64]) -> [u8; 32] {
             uint_buffer,
             snapshots,
             shadow_atlas,
+            shadow_atlas_roots,
+            shadow_atlas_sum,
             submerged_volume_columns,
             decal_finite_math,
             decal_guarded_reciprocals,
@@ -1232,7 +1257,19 @@ fn rules_for_in(container: &[u8], sound_legacy_muls: &[u64]) -> [u8; 32] {
         }
         if shadow_atlas {
             f.u64(19);
-            f.u32(1);
+            f.u32(3);
+        }
+        if !shadow_atlas_roots.is_empty() {
+            f.u64(23);
+            f.u32(3);
+            f.u32(shadow_atlas_roots.len() as u32);
+            for &at in shadow_atlas_roots {
+                f.u64(at as u64);
+            }
+        }
+        if let Some(at) = shadow_atlas_sum {
+            f.u64(24);
+            f.u64(at as u64);
         }
         if submerged_volume_columns {
             f.u64(20);
@@ -2238,6 +2275,11 @@ mod scoped_cache_tests {
         for &h in SHADOW_ATLAS_LAYOUT {
             assert!(lowering_of(h).shadow_atlas, "{h:#018x} missing shadow_atlas");
         }
+        assert_eq!(lowering_of(0xe6ac_855a_4cdd_b16d).shadow_atlas_roots, &[0x6cec, 0x6f94]);
+        assert_eq!(lowering_of(0xeb9a_057a_81d1_8c42).shadow_atlas_roots, &[0x60ec]);
+        assert_eq!(lowering_of(0xb1eb_5db3_61c1_0621).shadow_atlas_sum, Some(0x2418));
+        assert_eq!(lowering_of(0xc078_2359_1d4c_66c0).shadow_atlas_sum, Some(0x23e0));
+        assert_eq!(lowering_of(0x002e_93a6_cc2a_a355).shadow_atlas_sum, None);
         assert!(lowering_of(SUBMERGED_VOLUME_COLUMNS).submerged_volume_columns);
         assert_eq!(lowering_of(0xb968_8048_2a17_f632).decal_finite_math, 1);
         assert_eq!(lowering_of(0xc418_3d3c_bee2_8e8e).decal_finite_math, 1);

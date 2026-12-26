@@ -1184,6 +1184,29 @@ mod gpu {
         }
     }
 
+    #[test]
+    fn the_shadow_tile_list_is_read_as_unsigned_where_its_dword_is_used_as_an_integer() {
+        // buffer_load_format_x of element 0, then a use of it; no program is listed
+        for (dword, integer, want) in [(480, true, 0x105), (480, false, 0x409), (484, true, 0x409)] {
+            let mut body = vec![vop1(0x001, 5, 128)];
+            let mut descriptor = s_load_dwordx4(12, 4);
+            descriptor[1] |= dword * 4;
+            body.extend(descriptor);
+            body.extend(mubuf(0x00, 0, 5, 12, true, 0));
+            // v_lshlrev_b32 v0, 1, v0, or v_add_f32 v0, v0, v0
+            body.push(if integer { 0x1a << 25 | 129 } else { 0x03 << 25 | 256 });
+            build_cs_with_table_entry(&body, false, Some(480), |lowered| {
+                let loads: Vec<i64> = lowered
+                    .typed_buffer_accesses
+                    .iter()
+                    .filter(|a| a.0.starts_with("dx.op.bufferLoad"))
+                    .map(|a| a.1[1])
+                    .collect();
+                assert_eq!(loads, [want], "table dword {dword}, integer: {integer}");
+            });
+        }
+    }
+
     /// One GPU test at a time (several at once on WARP have hung or
     /// crashed the test process in earlier test runs).
     static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -2655,6 +2678,113 @@ mod zero_hlsl_nonrt_tests {
         // 5% lit: shown as 5%, not as its square root, 22%.
         let shown = (linear((63.0 * 0.05f32.sqrt() + 0.5) as u32) << 2) as f32 / 255.0;
         assert!((shown - 0.05).abs() < 0.01, "{shown}");
+    }
+
+    #[test]
+    fn shadow_atlas_bytes_keep_the_class_and_are_the_visibility_at_rest() {
+        // The arithmetic of `shadow_atlas_pack` and `shadow_atlas_class`, and of shadow_atlas.hlsli but for its corners.
+        let pack = |value: u32, class: u32| match value {
+            0 => 0,
+            1..32 => value << 2 | ((class + 1) & 3),
+            _ => value << 2 | class,
+        };
+        let class_of = |byte: u32| if byte < 128 { (byte + 3) & 3 } else { byte & 3 };
+        let mut seen = [false; 256];
+        // a dark pixel is dark whatever its history, beside a tile with no atlas block (0 all over)
+        assert!((0..=3).all(|class| pack(0, class) == 0));
+        assert_eq!(class_of(0), 3);
+        for value in 1..=63u32 {
+            for class in 0..=3u32 {
+                let byte = pack(value, class);
+                assert!(!std::mem::replace(&mut seen[byte as usize], true), "{byte} twice");
+                assert_eq!((byte >> 2 & 63, class_of(byte)), (value, class));
+            }
+            let light = pack(value, 3) as f32 - 255.0 * value as f32 / 63.0;
+            assert!(light.abs() <= 1.55, "{value}: {light}");
+        }
+        assert_eq!(pack(63, 3), 255);
+        let hlsl = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../shaders/replace/shadow_atlas.hlsli"));
+        assert!(hlsl.contains(": ((value << 2u) | ((value < 32u) ? ((cls + 1u) & 3u) : cls))"));
+        assert!(hlsl.contains("((texel < 128u) ? (texel + 3u) : texel) & 3u"));
+    }
+
+    #[test]
+    fn shadow_atlas_tile_of_a_moving_shadow_leaves_no_trail() {
+        // The arithmetic of shadow_atlas.hlsli, with the two corners that keep class 0 in the dark.
+        let hlsl = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../shaders/replace/shadow_atlas.hlsli"));
+        assert!(hlsl.contains("bool corner = all(local == 0u) || all(local == last);"));
+        assert!(hlsl.contains("(value == 0u) ? ((corner && (cls == 0u)) ? 1u : 0u)"));
+        let code = |byte: u32| if byte < 128 { (byte + 3) & 3 } else { byte & 3 };
+        for width in [8usize, 4] {
+            let corner = |i: usize| i == 0 || i == width * 8 - 1;
+            let pack = |value: u32, class: u32, i: usize| match value {
+                0 => u32::from(corner(i) && class == 0),
+                1..32 => value << 2 | ((class + 1) & 3),
+                _ => value << 2 | class,
+            };
+            let class = |tile: &[u32], i: usize| match tile[i] {
+                0 if code(tile[0]) == 0 && code(tile[width * 8 - 1]) == 0 => 0,
+                byte => code(byte),
+            };
+            // The next frame's ray is lit: a class of 0 starts anew, any other averages (three at most).
+            let next = |tile: &[u32], i: usize| {
+                let old = (tile[i] >> 2) as f32 / 63.0;
+                match class(tile, i) {
+                    0 => 1.0,
+                    n => old + (1.0 - old) / (n + 1).min(3) as f32,
+                }
+            };
+            for edge in 0..=width {
+                let tile = |class: u32| -> Vec<u32> {
+                    (0..width * 8).map(|i| pack(if i % width < edge { 0 } else { 63 }, class, i)).collect()
+                };
+                // the shadow of a thing that moves: no history in the whole tile, so no pixel lags
+                let moving = tile(0);
+                assert!((0..width * 8).all(|i| class(&moving, i) == 0 && next(&moving, i) == 1.0));
+                assert!((0..width * 8).filter(|&i| i % width < edge && moving[i] != 0).count() <= 2);
+                assert!((0..width * 8).all(|i| i % width >= edge || moving[i] <= 1));
+                // a shadow at rest or just uncovered: dark is 0, and its history counts
+                for held in 1..=3 {
+                    let still = tile(held);
+                    assert!((0..width * 8).filter(|i| i % width < edge).all(|i| still[i] == 0 && class(&still, i) == 3));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shadow_atlas_roots_are_squared_at_the_listed_shifts_only() {
+        // lower_cs_wave64 puts three dwords before the program: the shifts are at 0x14 and 0x18
+        let mut w = vec![vop1(0x01, 7, v(0)), vop1(0x01, 8, int(3)), vop2(0x1a, 5, 7, int(2))];
+        w.extend(vop3(0x36f, 6, v(7), int(2), v(8)));
+        w.push(vop2(0x25, 2, 6, v(5)));
+        w.push(vop1(0x01, 3, int(0)));
+        w.extend(mubuf_store_raw(2, 3, 0));
+        let dxil = |roots: &'static [usize]| {
+            let (low, _) = lower_cs_wave64(&w, 0, Lowering { shadow_atlas_roots: roots, ..Lowering::default() });
+            low.dxil
+        };
+        let plain = dxil(&[]);
+        assert_eq!(plain, dxil(&[0x10, 0x1c]), "no shift is there");
+        let (own, other, both) = (dxil(&[0x14]), dxil(&[0x18]), dxil(&[0x14, 0x18]));
+        assert!(plain != own && plain != other && own != other && both != own && both != other);
+    }
+
+    #[test]
+    fn shadow_atlas_sum_becomes_a_mean_at_the_listed_addition_only() {
+        let mut w = vec![vop1(0x06, 7, v(0)), vop2(0x03, 5, 7, v(7)), vop2(0x03, 2, 7, v(5)), vop1(0x01, 3, int(0))];
+        w.extend(mubuf_store_raw(2, 3, 0));
+        let dxil = |at: Option<usize>| {
+            let (low, _) = lower_cs_wave64(&w, 0, Lowering { shadow_atlas_sum: at, ..Lowering::default() });
+            low.dxil
+        };
+        let plain = dxil(None);
+        assert_eq!(plain, dxil(Some(0x0c)), "no addition is there");
+        assert_ne!(plain, dxil(Some(0x10)));
+        assert_ne!(dxil(Some(0x10)), dxil(Some(0x14)));
+        // nine lit pixels: 63, where their sum's root is 189
+        let packed = |sum: f32| (63.0 * (sum / 9.0).sqrt() + 0.5) as u32;
+        assert_eq!((packed(9.0), (63.0 * 9.0f32.sqrt() + 0.5) as u32), (63, 189));
     }
 
     #[test]

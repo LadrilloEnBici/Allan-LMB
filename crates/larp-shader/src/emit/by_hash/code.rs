@@ -1882,7 +1882,7 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
     // pixel (class 3, value 0: 0xC0) is then lit at 192/255, so in tiles with an atlas block the
     // shadow is lost and only the tiles whose table entry is 0 stay dark: the 16x16 screen-pixel
     // blocks around local lights at `rt_local_shadows` medium and above. The layer's layout is
-    // `round(63 v) << 2 | min(class, 3)`, which the lighting reads to within 5/255 of v (with the
+    // `round(63 v) << 2 | min(class, 3)`, which the lighting reads to within 2/255 of v at rest (with the
     // square root kept there a pixel 5% lit shows as 22%, and the ray noise of the darker half of
     // a soft shadow is amplified). Every writer and reader of the atlas takes it: the seven
     // programs of the path (96ccb14ef981fd85, 0e64f14fae060d04, 002e93a6cc2aa355,
@@ -1897,19 +1897,21 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
     // Every `v_fma_f32 x, 63.0, y, 0.5` of a `v_sqrt_f32` result among those programs is in one
     // of these nine.
     //
-    // shortcut: e6ac855a4cddb16d still stores the square root, `round(63 sqrt(v)) << 2`: it makes
-    // its second value outside the stretches replaced here, and squaring only the lane's own value
-    // would leave the two pixels of a checkerboard pair in two layouts. A reader of one of its
-    // texels takes sqrt(v) for v.
+    // The class is not light, though: a dark pixel would be up to 3/255 lit beside a tile with no
+    // atlas block, 0: 8x8 blocks along a shadow's edge and beside silhouettes. So a dark pixel is 0
+    // whatever its class (but for the replacements' two corners of a tile, 1 at class 0), and below one half the two bits hold `(class + 1) & 3` (`lower::shadow_atlas_pack`, shaders/replace/shadow_atlas.hlsli).
+    //
+    // e6ac855a4cddb16d has no room here for the square: its two shifts below, at 0x6cec and 0x6f94,
+    // take `round(63 sqrt(v))`, and the lowering squares it there (`SHADOW_ATLAS_ROOTS`), so that
+    // both pixels of a checkerboard pair hold `round(63 v)`.
     //
     // eb9a057a81d18c42, CS_TraceShadowRays_ScreenSpaceOnlyFullRes: it binds the atlas at table 1
     // +0x160 and its twin at +0x140 (`s_load_dwordx8` at 0x63f0 and 0x6344) and stores into both,
     // at 0x6404 and 0x6410, `v[5:8]`: v5 = `v_cvt_u32_f32` of `v_fma_f32 v5, 63.0, sqrt, 0.5`
     // (0x60d0-0x60ec), copied to v6..v8 (0x63b8-0x63d0) and not written in between. That is
     // `round(63 sqrt(v))` with class 0, the console's layout with no class bits; in the layer's it
-    // is `round(63 v) << 2`. The stretch 0x60d8..0x60f0 makes room for the square and the shift:
-    // `v_cvt_rpi_i32_f32` (floor(x + 0.5), 0 for NaN) is the title's + 0.5 and truncation in one.
-    // Of its two
+    // is made at the shift this adds at 0x60ec, which the lowering turns into the whole byte
+    // (`SHADOW_ATLAS_ROOTS`). Room for the shift, in the stretch 0x60d8..0x60f0: of its two
     // `s_mov_b64 .., exec` (0x60d8 into s[36:37], 0x60dc into s[6:7]), which save the same exec,
     // the second goes, and its one read, `s_mov_b64 exec, s[6:7]` at 0x6318, reads s[36:37],
     // which nothing writes after 0x60d8 (its one other read is `s_bcnt1_i32_b64` at 0x61dc).
@@ -1922,11 +1924,11 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
         every_host: true,
         words: &[
             0xBEA4_047E, // 60d8 s_mov_b64 s[36:37], exec (the title's)
-            0x100A_0B05, // 60dc v_mul_f32 v5, v5, v5: v, from its square root
-            0x100A_0AFF, // 60e0 v_mul_f32 v5, lit(63.0), v5 (the title's v_fma_f32 at 0x60e0)
+            0xD54B_0005, // 60dc v_fma_f32 v5, 63.0, v5, 0.5 (the title's at 0x60e0)
+            0x03C2_0AFF,
             0x427C_0000,
-            0x7E0A_1905, // 60e8 v_cvt_rpi_i32_f32 v5, v5: round(63 v) (0x60ec)
-            0x340A_0A82, // 60ec v_lshlrev_b32 v5, 2, v5: the layer's layout, class 0
+            0x7E0A_0F05, // 60e8 v_cvt_u32_f32 v5, v5 (the title's at 0x60ec)
+            0x340A_0A82, // 60ec v_lshlrev_b32 v5, 2, v5: the layer's layout, class 0 (SHADOW_ATLAS_ROOTS)
         ],
     },
     Code {

@@ -5633,6 +5633,59 @@ const T_CHANGED: usize = 1;
 #[cfg(feature = "diagnostics")]
 const T_UNREADABLE: usize = 2;
 
+/// Splits a batch of acceleration-structure jobs so every TLAS build runs in a
+/// strictly later chunk than any preceding BLAS build in the same title call.
+///
+/// A single `record_jobs` pass snapshots [`MAP`] via [`live`] before publishing
+/// the pass's own BLAS builds, so a TLAS following a BLAS in the same pass
+/// would translate instance BLAS pointers against a stale table. Splitting
+/// before each TLAS that follows a BLAS ensures prior BLASes are published to
+/// [`MAP`] and synchronized by the preceding pass's trailing UAV barrier before
+/// the dependent TLAS pass runs.
+///
+/// Batches with no BLAS-before-TLAS order (empty, BLAS-only, TLAS-only, or
+/// `[TLAS..., BLAS...]`) are returned unsplit without moving or reallocating
+/// the input vector.
+fn split_mixed_rt_batches<T>(
+    items: Vec<T>,
+    is_top: impl Fn(&T) -> bool,
+) -> Vec<Vec<T>> {
+    let mut chunks = Vec::new();
+    if items.is_empty() {
+        return chunks;
+    }
+    let mut seen_blas = false;
+    let needs_split = items.iter().any(|item| {
+        if is_top(item) {
+            seen_blas
+        } else {
+            seen_blas = true;
+            false
+        }
+    });
+    if !needs_split {
+        chunks.push(items);
+        return chunks;
+    }
+    let mut current = Vec::new();
+    let mut chunk_has_blas = false;
+    for item in items {
+        let top = is_top(&item);
+        if top && chunk_has_blas {
+            chunks.push(std::mem::take(&mut current));
+            chunk_has_blas = false;
+        }
+        if !top {
+            chunk_has_blas = true;
+        }
+        current.push(item);
+    }
+    if !current.is_empty() {
+        chunks.push(current);
+    }
+    chunks
+}
+
 /// Records `jobs` on the host list of the title's list `list`: the decodes and instance
 /// passes, then the builds and the compacted sizes.
 fn record(list: usize, jobs: Vec<Job>, rehydrate: bool) {
@@ -5710,11 +5763,15 @@ fn record(list: usize, jobs: Vec<Job>, rehydrate: bool) {
     } else {
         None
     };
+    let chunks = split_mixed_rt_batches(jobs, |j| j.top);
     let done = crate::list::with_recording(this, |l, state| {
         for (copy, at, len) in &copies {
             copy.refresh(l, *at, *len, Ask::sized(Who::RtRange, *len));
         }
-        let passes = record_jobs(ready, l, jobs, rehydrate, tail.is_some(), async_blas_track);
+        let mut passes = false;
+        for chunk in chunks {
+            passes |= record_jobs(ready, l, chunk, rehydrate, tail.is_some(), async_blas_track);
+        }
         if passes {
             // Our passes set the compute root signature and pipeline.
             state.host_compute_lost();
@@ -5728,6 +5785,127 @@ fn record(list: usize, jobs: Vec<Job>, rehydrate: bool) {
     }
     if done.is_none() {
         C[C_NO_LIST].fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod mixed_batch_split_tests {
+    use super::split_mixed_rt_batches;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Item {
+        id: usize,
+        top: bool,
+    }
+
+    fn blas(id: usize) -> Item {
+        Item { id, top: false }
+    }
+
+    fn tlas(id: usize) -> Item {
+        Item { id, top: true }
+    }
+
+    #[test]
+    fn empty_batch_returns_no_chunks() {
+        let chunks = split_mixed_rt_batches(Vec::<Item>::new(), |i| i.top);
+        assert!(chunks.is_empty());
+    }
+
+    #[test]
+    fn single_kind_and_tlas_before_blas_batches_stay_unsplit_without_reallocation() {
+        for batch in [
+            vec![blas(0)],
+            vec![blas(0), blas(1), blas(2)],
+            vec![tlas(0)],
+            vec![tlas(0), tlas(1)],
+            vec![tlas(0), blas(1)],
+            vec![tlas(0), tlas(1), blas(2), blas(3)],
+        ] {
+            let expected = batch.clone();
+            let ptr = batch.as_ptr();
+            let chunks = split_mixed_rt_batches(batch, |i| i.top);
+            assert_eq!(chunks.len(), 1);
+            assert_eq!(chunks[0], expected);
+            assert_eq!(chunks[0].as_ptr(), ptr);
+        }
+    }
+
+    #[test]
+    fn blas_followed_by_tlas_splits_before_tlas() {
+        assert_eq!(
+            split_mixed_rt_batches(vec![blas(0), tlas(1)], |i| i.top).as_slice(),
+            &[vec![blas(0)], vec![tlas(1)]],
+        );
+        assert_eq!(
+            split_mixed_rt_batches(vec![blas(0), blas(1), tlas(2)], |i| i.top).as_slice(),
+            &[vec![blas(0), blas(1)], vec![tlas(2)]],
+        );
+        assert_eq!(
+            split_mixed_rt_batches(vec![blas(0), blas(1), tlas(2), tlas(3)], |i| i.top).as_slice(),
+            &[vec![blas(0), blas(1)], vec![tlas(2), tlas(3)]],
+        );
+    }
+
+    #[test]
+    fn alternating_batches_isolate_every_tlas_after_preceding_blases() {
+        assert_eq!(
+            split_mixed_rt_batches(vec![blas(0), tlas(1), blas(2), tlas(3)], |i| i.top).as_slice(),
+            &[vec![blas(0)], vec![tlas(1), blas(2)], vec![tlas(3)]],
+        );
+        assert_eq!(
+            split_mixed_rt_batches(vec![tlas(0), blas(1), tlas(2)], |i| i.top).as_slice(),
+            &[vec![tlas(0), blas(1)], vec![tlas(2)]],
+        );
+    }
+
+    #[test]
+    fn exhaustive_patterns_preserve_order_and_dependency_invariants() {
+        for len in 0..=6usize {
+            for mask in 0..(1usize << len) {
+                let items: Vec<Item> = (0..len)
+                    .map(|i| Item { id: i, top: (mask & (1 << i)) != 0 })
+                    .collect();
+                let chunks = split_mixed_rt_batches(items.clone(), |i| i.top);
+
+                // Exact order preservation and no empty chunks.
+                assert!(chunks.iter().all(|c| !c.is_empty()));
+                let flattened: Vec<Item> = chunks.iter().flatten().copied().collect();
+                assert_eq!(flattened, items);
+
+                // Every TLAS must be in a strictly later chunk than every earlier BLAS.
+                let mut chunk_of = vec![0usize; len];
+                for (ci, chunk) in chunks.iter().enumerate() {
+                    let mut saw_blas_in_chunk = false;
+                    for item in chunk {
+                        if item.top {
+                            assert!(!saw_blas_in_chunk, "TLAS followed BLAS in chunk {ci} for mask {mask:#b}");
+                        } else {
+                            saw_blas_in_chunk = true;
+                        }
+                        chunk_of[item.id] = ci;
+                    }
+                }
+                for b in 0..len {
+                    if !items[b].top {
+                        for t in (b + 1)..len {
+                            if items[t].top {
+                                assert!(
+                                    chunk_of[t] > chunk_of[b],
+                                    "TLAS {t} not in a strictly later chunk than BLAS {b} for mask {mask:#b}",
+                                );
+                            }
+                        }
+                    }
+                }
+
+                // Zero unnecessary splits when no BLAS precedes a TLAS.
+                let has_inversion = (0..len).any(|b| !items[b].top && ((b + 1)..len).any(|t| items[t].top));
+                if !has_inversion {
+                    assert!(chunks.len() <= 1, "unexpected split for mask {mask:#b}");
+                }
+            }
+        }
     }
 }
 
