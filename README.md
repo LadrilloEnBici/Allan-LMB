@@ -1,39 +1,42 @@
-# Allan LMB — Experimental
+# Allan V4
 
-**Powered by [Larp More Better (LMB) v0.6.3](https://github.com/larp-more-better/larp-more-better/releases/tag/v0.6.3).**
+**Allan V4** is a custom desktop launcher and dual-engine package for Windows, designed to be simple to use, clean to look at, and smooth to play — especially on 8 GB+ NVIDIA RTX graphics cards.
 
-> ## A huge thank you to Larp More Better
->
-> Allan LMB would not exist without the incredible work of the LMB developers and contributors. **The entire compatibility and translation runtime is LMB's work, not Allan's.** The native shader translator, rendering, ray tracing and global illumination, performance and stability improvements, CPU-specific executables, graphics profiles, input support and native launch scripts are all inherited from LMB.
->
-> Full respect and credit to [Larp More Better](https://github.com/larp-more-better/larp-more-better), [CuddlyBlanket's larp-frontier](https://git.gtahub.st/cuddlyblanket/larp-frontier), and everyone who contributed to the upstream projects, including zecadinha, skodar and moistman7 as credited by LMB. Please visit, support and star the original projects.
->
-> [Original LMB repository](https://github.com/larp-more-better/larp-more-better) · [Official LMB v0.6.3](https://github.com/larp-more-better/larp-more-better/releases/tag/v0.6.3) · [Full credits and build lineage](CREDITS.md)
+> **Disclaimer:** No game files, copyrighted assets, or pirated content are included in this repository or its releases. You must provide your own copy of the game.  
+> **License:** Free and open-source under GPL-3.0-or-later ([LICENSE](LICENSE)).
 
-Allan LMB is a clean, independent experimental fork that begins with the original LMB v0.6.3 engine. The initial milestone deliberately makes **no engine optimizations or RT/GI changes**.
+---
 
-## What's different in Allan LMB?
+## Features
 
-- A lightweight Allan-themed desktop launcher, rebuilt around LMB's native launch scripts.
-- Native LMB graphics, input and hardware-appropriate profile controls without legacy Allan engine overrides.
-- An isolated, manual update channel with SHA-256 verification and rollback on installation failure; disabled by default.
+- **Native PC & Classic Modes:** Runs in **Native PC** mode by default for higher frame rates, with a one-click switch to **Classic** mode anytime. Your saves, settings, and mods are shared between both.
+- **Clean Allan Launcher:** Custom Allan Pink interface with a **Normal / Advanced** mode switch — **Normal** keeps the home screen clean and minimal, while **Advanced** reveals quick settings and extra options.
+- **Xbox Mode:** Optional one-click mode that temporarily pauses Windows Explorer and switches Windows to High Performance while you play to free up memory, automatically restoring everything when the game or launcher closes.
+- **Frame Generation Ready:** Supports DLSS and XeSS Frame Generation (including RTX 20/30 series via MFG-Unlocker) out of the box with smooth frame pacing.
+- **Live Color Grading & Graphics Options:** Fine-tune brightness, contrast, saturation, shadows, highlights, and more directly in-game without tinting the HUD or minimap, plus a Ray Tracing On/Off option.
+- **Smoother Play & Mod Friendly:** Reduced periodic hitches, support for mods inside subfolders (such as Kerosene and ViceHook), and `F7` kept free for mod menus.
+- **Built-in Updater & Safe Saves:** Checks GitHub for new Allan releases automatically and keeps your saves and settings separate in the `data` folder.
 
-The released executable pair is **the official, unmodified LMB v0.6.3 pair**. The Allan HUD palette is prepared in source only, not present in the release's engines. The previous Allan releases and their update channel are independent from this experiment.
+---
 
-## Download & install
+## Quick Start
 
-1. Download the experimental Windows x64 portable ZIP from [Releases](https://github.com/LadrilloEnBici/Allan-LMB/releases).
-2. Extract to a **fresh folder**, not over an older Allan or LMB installation.
-3. Open `Allan LMB Launcher.exe` or `launcher.cmd`, select your own legally owned Xbox Series (GDK) title directory, choose an LMB profile, and press **Play**.
+1. Download the latest package from **[Releases](https://github.com/LadrilloEnBici/Allan-LMB/releases/latest)** and extract it to any folder.
+2. *(Recommended once on NVIDIA GPUs)* Right-click **`SETUP-NVIDIA-HEAP-ADMIN.cmd`** and run it as Administrator.
+3. Open **`ALLAN-V4-LAUNCHER.cmd`**, select your game folder, and click **Play**.
 
-The original LMB launcher remains available via `larp-launcher.exe` or `launcher-original.cmd`. No game files, personal settings, saves or shader cache are included. As in official v0.6.3, the first start may compile shaders into `cache-v06`. Do not bring an old `bin/shader-replace` folder or incompatible v0.5.x shader cache into this package.
+---
 
-## Updates
+## Credits & Attribution
 
-Automatic updates are disabled, and this prerelease is not a valid update payload. Future engine updates require explicit opt-in to the dedicated `LadrilloEnBici/Allan-LMB` channel and a compatible stable release. The original Allan and LMB update channels cannot overwrite this fork. See [update package contract](allan-launcher/UPDATES.md).
+Allan V4 is built on the incredible work of the open-source community. Full credit goes to all upstream projects and their contributors:
 
-## Source and license
+- **[Darner](https://git.gtahub.st/)** — Native PC engine foundation and core runtime work.
+- **[Tequila](https://git.gtahub.st/)** — Launcher architecture, compatibility layer, in-game menus, and dual-engine integration.
+- **[LARP-More-Better (LMB)](https://git.gtahub.st/r3d/larp-more-better)** — Foundational compatibility layer, visual fixes, and performance optimizations.
+- **[J-BOX](https://gitlab.com/j-group9013850/J-BOX)** — Real-time color grading, Ray Tracing toggle, nested mod loading, and stutter-reduction inspiration.
+- **Hustler & LarpSandwich Native** — Early Native PC groundwork.
+- **MFG-Unlocker / XeMFG** — Frame Generation support for RTX 20/30/40/50 GPUs.
+- **All community testers, modders, and contributors** who reported bugs, shared profiles, and helped improve compatibility.
 
-The full upstream source is retained, along with the [original upstream README](README-UPSTREAM.md), [full credits](CREDITS.md), [GPL-3.0 license](LICENSE), and third-party notices. The exact corresponding source for the unmodified LMB v0.6.3 binaries is its [official source tag](https://github.com/larp-more-better/larp-more-better/tree/v0.6.3). The custom launcher source is in [`allan-launcher/`](allan-launcher/).
-
-This project is an independent experimental fork, not an official LMB release or an endorsement by LMB. Please distinguish Allan-specific launcher issues from upstream engine issues.
+For detailed attribution and licensing notices, see `ATTRIBUTION.md` and `LICENSE` included in each release.
